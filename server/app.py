@@ -25,15 +25,15 @@ from server.routes import router
 
 # Swagger docs: opt-in only (attack-surface minimization)
 DOCS_ENABLED = os.environ.get("ENABLE_DOCS") == "1"
-# 首次启动创建内置账号 (admin 管理员 + test 安全员), 密码打印终端
+# Create built-in accounts on first startup (admin + test security operator), print passwords to terminal
 _initial = common.ensure_initial_users()
 if _initial:
-    print("\n[Panel] 初始账号已创建 (首次登录请立即修改密码):")
+    print("\n[Panel] Initial accounts created (please change passwords immediately on first login):")
     for _u, _p in _initial.items():
-        print(f"   用户名: {_u}   密码: {_p}")
+        print(f"   Username: {_u}   Password: {_p}")
     print()
 
-# v0.5.7: AI profiles → ai_config.yaml 快照同步 (启动一致性)
+# v0.5.7: Sync AI profiles -> ai_config.yaml snapshot (startup consistency)
 common.sync_ai_snapshot()
 
 app = FastAPI(
@@ -55,7 +55,7 @@ def login(body: dict, response: Response):
     username = (body.get("username") or "").strip()
     password = body.get("password") or ""
     if not common.AUTH.verify(username, password):
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+        raise HTTPException(status_code=401, detail="Invalid username or password")
     sid = create_session(username)
     response.set_cookie(
         "guard_session", sid,
@@ -95,9 +95,9 @@ def change_password(body: dict, request: Request):
     old = body.get("old_password") or ""
     new = body.get("new_password") or ""
     if not common.AUTH.verify(username, old):
-        raise HTTPException(status_code=400, detail="旧密码错误")
+        raise HTTPException(status_code=400, detail="Incorrect current password")
     if not common.AUTH.change_password(username, new):
-        raise HTTPException(status_code=400, detail="新密码无效（至少 6 位）")
+        raise HTTPException(status_code=400, detail="Invalid new password (minimum 6 characters)")
     return {"ok": True}
 
 

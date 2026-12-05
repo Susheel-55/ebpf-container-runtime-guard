@@ -1,6 +1,6 @@
-# Dockerfile.test — 预制测试镜像（含 strace，用于 ptrace 逃逸检测验证）
-# 构建: docker build -f deploy/Dockerfile.test -t ebpf-test:latest .
-# 使用: docker run -d --privileged --pid=host --cap-add=SYS_PTRACE --name test ebpf-test:latest
+# Dockerfile.test — Prebuilt test image (includes strace for ptrace escape detection verification)
+# Build: docker build -f deploy/Dockerfile.test -t ebpf-test:latest .
+# Usage: docker run -d --privileged --pid=host --cap-add=SYS_PTRACE --name test ebpf-test:latest
 
 FROM ubuntu:22.04
 
@@ -11,5 +11,5 @@ RUN apt-get update -qq && \
         mount \
     && rm -rf /var/lib/apt/lists/*
 
-# 默认保持运行，方便 docker exec 测试
+# Keep running by default to facilitate docker exec testing
 CMD ["sleep", "infinity"]

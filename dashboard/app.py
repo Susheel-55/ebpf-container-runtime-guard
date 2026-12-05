@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-eBPF Container Guard — 安全监控面板 (v0.3.12, RBAC)
+eBPF Container Guard — Security Monitoring Dashboard (v0.3.12, RBAC)
 
 Multi-page dashboard with role-based access control:
   - Login required (admin / operator / analyst)
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from common import REFRESH_SECONDS, AUTH, TOKENS
 
-ROLE_LABELS = {'admin': '管理员', 'operator': '运维', 'analyst': '安全员'}
+ROLE_LABELS = {'admin': 'Admin', 'operator': 'Operator', 'analyst': 'Analyst'}
 
 st.set_page_config(
     page_title="eBPF Container Guard",
@@ -35,17 +35,17 @@ st.set_page_config(
 initial_pw = AUTH.ensure_initial_admin()
 if initial_pw:
     print("=" * 60)
-    print("🔐 首次启动 — 已创建初始管理员账号")
-    print(f"   用户名: admin")
-    print(f"   初始密码: {initial_pw}")
-    print("   请立即登录后修改密码!")
+    print("🔐 First Startup — Initial admin account created")
+    print(f"   Username: admin")
+    print(f"   Initial Password: {initial_pw}")
+    print("   Please log in and change the password immediately!")
     print("=" * 60)
 
 # ================================================================
 # Sidebar (user info / logout)
 # ================================================================
 st.sidebar.title("🛡️ eBPF Container Guard")
-st.sidebar.caption("v0.3.12 · 实时检测 · AI 研判 · 人机协同")
+st.sidebar.caption("v0.3.12 · Real-time Detection · AI Analysis · Human-in-the-Loop")
 
 logged_in = st.session_state.get('logged_in', False)
 if logged_in:
@@ -55,12 +55,12 @@ if logged_in:
                         f"{ROLE_LABELS.get(role, role)}")
 
     # v0.3.12: logout only — password change moved to forced page
-    if st.sidebar.button("🚪 退出登录"):
+    if st.sidebar.button("🚪 Logout"):
         for k in ['username', 'role', 'logged_in']:
             st.session_state.pop(k, None)
         st.rerun()
 else:
-    st.sidebar.caption("未登录")
+    st.sidebar.caption("Not logged in")
 
 st.sidebar.divider()
 
@@ -68,32 +68,32 @@ st.sidebar.divider()
 # First-login: forced password change (v0.3.12)
 # ================================================================
 if logged_in and st.session_state.get('must_change_pw', False):
-    st.title("🔄 首次登录 — 请修改初始密码")
-    st.warning("您正在使用初始密码登录，为安全起见请立即修改密码。")
+    st.title("🔄 First Login — Please Change Initial Password")
+    st.warning("You are logged in with the initial password. Please change it immediately for security.")
 
     with st.form("force_change_pw", clear_on_submit=True):
-        new_pw = st.text_input("新密码（≥6位）", type="password",
+        new_pw = st.text_input("New Password (≥6 chars)", type="password",
                                key="fc_new")
-        confirm_pw = st.text_input("确认新密码", type="password",
+        confirm_pw = st.text_input("Confirm New Password", type="password",
                                    key="fc_confirm")
-        submitted = st.form_submit_button("修改密码并重新登录",
+        submitted = st.form_submit_button("Change Password & Re-login",
                                           use_container_width=True)
 
         if submitted:
             if not new_pw or not confirm_pw:
-                st.error("请填写两个密码字段")
+                st.error("Please fill in both password fields")
             elif len(new_pw) < 6:
-                st.error("密码至少 6 位")
+                st.error("Password must be at least 6 characters")
             elif new_pw != confirm_pw:
-                st.error("两次输入的密码不一致")
+                st.error("Passwords do not match")
             elif AUTH.change_password(username, new_pw):
                 # Clear session to force re-login
                 for k in ['username', 'role', 'logged_in', 'must_change_pw']:
                     st.session_state.pop(k, None)
-                st.success("✅ 密码修改成功，请使用新密码重新登录")
+                st.success("✅ Password updated; please log in again with your new password")
                 st.rerun()
             else:
-                st.error("修改密码失败")
+                st.error("Failed to change password")
 
     st.stop()  # Don't render navigation below
 
@@ -103,25 +103,25 @@ if logged_in and st.session_state.get('must_change_pw', False):
 
 # Pages visible to all roles
 common_pages = [
-    st.Page("pages/overview.py", title="概览", icon="📊", default=True),
-    st.Page("pages/behavior_log.py", title="行为日志", icon="📋"),
-    st.Page("pages/review_queue.py", title="判决队列", icon="⏳"),
-    st.Page("pages/ai_rules.py", title="AI 建议规则", icon="🧠"),
-    st.Page("pages/rules.py", title="规则管理", icon="📜"),
-    st.Page("pages/alerts.py", title="实时告警流", icon="📡"),
+    st.Page("pages/overview.py", title="Overview", icon="📊", default=True),
+    st.Page("pages/behavior_log.py", title="Behavior Log", icon="📋"),
+    st.Page("pages/review_queue.py", title="Review Queue", icon="⏳"),
+    st.Page("pages/ai_rules.py", title="AI Rules", icon="🧠"),
+    st.Page("pages/rules.py", title="Rules", icon="📜"),
+    st.Page("pages/alerts.py", title="Live Alerts", icon="📡"),
 ]
 
 admin_pages = [
-    st.Page("pages/members.py", title="成员管理", icon="👥"),
+    st.Page("pages/members.py", title="Members", icon="👥"),
 ]
 
 settings_pages = [
-    st.Page("pages/settings.py", title="设置", icon="⚙️"),
+    st.Page("pages/settings.py", title="Settings", icon="⚙️"),
 ]
 
 if not logged_in:
     # Only login page visible before authentication
-    pages = [st.Page("pages/login.py", title="登录", icon="🔐",
+    pages = [st.Page("pages/login.py", title="Login", icon="🔐",
                      default=True)]
 else:
     role = st.session_state['role']
@@ -135,5 +135,5 @@ pg = st.navigation(pages)
 pg.run()
 
 st.sidebar.divider()
-st.sidebar.caption("数据源: events.log · decisions.log · "
+st.sidebar.caption("Data sources: events.log · decisions.log · "
                    "ai_results.log · rules.yaml")

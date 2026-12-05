@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
-"""v0.6.5 端到端验证 — 规则管理 (POST/PUT/DELETE) + 临时白名单。
+"""v0.6.5 end-to-end verification -- rule management (POST/PUT/DELETE) + temporary whitelist.
 
-隔离策略
---------
-在 /tmp 下构建仓库副本并启动**真实 uvicorn**，绝不触碰仓库的
-config/rules.yaml（git 追踪文件）。副本内删除 users.yaml 以触发全新随机
-初始密码，密码从 server 日志解析。
+Isolation strategy
+------------------
+Build a repo copy under /tmp and start a **real uvicorn** instance, never touching
+the repo's config/rules.yaml (git-tracked file). Delete users.yaml inside the copy
+to trigger a fresh random initial password, parsed from server logs (or seeded).
 
-覆盖场景
---------
-R1  非空 rules.yaml 追加规则 → YAML 仍可解析、原 12 条规则完整、顺序不变
-R2  PUT 更新规则 → 字段生效、条目数不变、原位置保序
-R3  DELETE 规则 → 回到初始条数、YAML 可解析
-R4  DELETE 不存在的规则 → 404
-R5  审计留痕含 add_rule + update_rule 且记录操作者
-W1  新增白名单 → 返回 id、列表可见、active=true
-W2  同 match 幂等 → id 相同、不重复入库
-W3  参数校验 → kind 非法 400 / 缺 note 400
-W4  DELETE 白名单 → 列表移除
-W5  到期条目 → active=false（告警恢复）
-RBAC analyst(test) 可读不可写 → GET 200 / 写 403
+Scenarios covered
+-----------------
+R1  Append rule to non-empty rules.yaml -> YAML still parseable, original 12 rules intact, order preserved
+R2  PUT update rule -> fields take effect, entry count unchanged, original order preserved
+R3  DELETE rule -> returns to initial count, YAML parseable
+R4  DELETE non-existent rule -> 404
+R5  Audit trail contains add_rule + update_rule and records operator
+W1  Add whitelist -> returns id, visible in list, active=true
+W2  Same match idempotent -> same id, no duplicate entry
+W3  Parameter validation -> invalid kind 400 / missing note 400
+W4  DELETE whitelist -> removed from list
+W5  Expired entry -> active=false (alerts resume)
+RBAC analyst(test) can read but not write -> GET 200 / write 403
 
-PROBE（v0.6.5.1 修复点回归，修复后应 PASS；失败则记探针）
-P1  同 match 已过期后再 add(未来时间) → 重新生效（原 id 续期）
-P2  valid_until 格式非法 → API 400 / 存量坏值按已过期（fail-closed）
+PROBE (v0.6.5.1 fix regressions; should PASS after fix, otherwise recorded as probe)
+P1  Re-add same match (future time) after expiration -> reactivates (same id renewed)
+P2  Malformed valid_until -> API 400 / existing bad values treated as expired (fail-closed)
 
-用法:  python3 tests/integration/rules_whitelist_e2e.py
-退出码: 有硬失败时非 0。
+Usage:     python3 tests/integration/rules_whitelist_e2e.py
+Exit code: non-zero if any hard failure occurs.
 """
 
 from http.cookiejar import CookieJar
@@ -74,7 +74,7 @@ R = Reporter()
 
 
 def http(opener, method, path, body=None):
-    """Return (status_code, parsed_json_or_{}). 4xx 不抛异常。"""
+    """Return (status_code, parsed_json_or_{}). Does not raise on 4xx."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         BASE + path, data=data, method=method,
@@ -97,7 +97,7 @@ def new_opener():
 
 
 def rules_stats(path):
-    """Return (yaml_ok, names). yaml_ok=False 时 names 为错误信息。"""
+    """Return (yaml_ok, names). When yaml_ok=False, names is the error message."""
     try:
         d = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         return True, [r.get("name") for r in (d.get("rules") or [])]
@@ -115,7 +115,7 @@ def main():
     app.mkdir()
     logs.mkdir()
 
-    print("== [1/6] 构建隔离副本 ==")
+    print("== [1/6] Build isolated copy ==")
     for d in ("server", "src", "config", "scripts"):
         shutil.copytree(REPO / d, app / d,
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -123,7 +123,7 @@ def main():
         shutil.copy2(REPO / "main.py", app / "main.py")
     for f in ("users.yaml", "ai_config.yaml"):
         (app / "config" / f).unlink(missing_ok=True)
-    # 预置已知凭据（不依赖首次启动随机密码的终端打印，规避 stdout 缓冲坑）
+    # Pre-seed known credentials (avoids relying on first-boot random password stdout printing and stdout buffering pitfalls)
     seed = subprocess.run(
         [sys.executable, "-c",
          "import sys; sys.path.insert(0, '.');"
@@ -134,23 +134,23 @@ def main():
          "print('seeded')"],
         cwd=app, capture_output=True, text=True)
     if seed.returncode != 0:
-        print(f"  预置凭据失败: {seed.stdout} {seed.stderr}")
+        print(f"  Failed to seed credentials: {seed.stdout} {seed.stderr}")
         return 1
 
     rules_path = app / "config" / "rules.yaml"
     okb, names_before = rules_stats(rules_path)
     if not okb:
-        print(f"  初始 rules.yaml 解析失败: {names_before}")
+        print(f"  Failed to parse initial rules.yaml: {names_before}")
         return 1
-    print(f"  隔离副本 {tmp}")
-    print(f"  初始 rules.yaml: {len(names_before)} 条规则, YAML 可解析")
+    print(f"  Isolated copy: {tmp}")
+    print(f"  Initial rules.yaml: {len(names_before)} rules, YAML parseable")
 
-    print("== [2/6] 启动隔离 server ==")
+    print("== [2/6] Start isolated server ==")
     env = {**os.environ, "GUARD_LOGS_DIR": str(logs)}
     srvlog_path = tmp / "server.log"
     with open(srvlog_path, "w") as srvlog:
         proc = subprocess.Popen(
-            # -u: 初始密码在 import 期 print，块缓冲会吞掉（v0.6.3 同款坑）
+            # -u: initial password is printed during import; block buffering would swallow it (same pitfall as v0.6.3)
             [sys.executable, "-u", "-m", "uvicorn", "server.app:app",
              "--host", "127.0.0.1", "--port", str(PORT), "--workers", "1"],
             cwd=app, env=env, stdout=srvlog, stderr=subprocess.STDOUT)
@@ -178,23 +178,23 @@ def main():
             except Exception:  # noqa: BLE001
                 time.sleep(0.25)
         if not up:
-            print("  server 未能就绪，日志尾部：")
+            print("  server failed to become ready, log tail:")
             print(srvlog_path.read_text(encoding="utf-8", errors="replace")[-1500:])
             stop()
             return 1
 
         pw_admin, pw_test = "e2e-admin-pw", "e2e-test-pw"
-        R.ok(f"server 就绪 + 预置凭据可用 (pid={proc.pid})")
+        R.ok(f"server ready + seeded credentials usable (pid={proc.pid})")
 
-        print("== [3/6] 登录 + 规则管理 e2e ==")
+        print("== [3/6] Login + rule management e2e ==")
         admin = new_opener()
         st, _ = http(admin, "POST", "/api/auth/login",
                      {"username": "admin", "password": pw_admin})
-        R.check(st == 200, f"admin 登录 → 200 (got {st})")
+        R.check(st == 200, f"admin login -> 200 (got {st})")
 
         st, body = http(admin, "GET", "/api/rules")
         R.check(st == 200 and len(body.get("rules", [])) == len(names_before),
-                f"R0 GET /api/rules 初始 {len(names_before)} 条 (HTTP {st})")
+                f"R0 GET /api/rules initial {len(names_before)} rules (HTTP {st})")
 
         new_rule = {
             "name": "e2e_v065_rule",
@@ -207,17 +207,17 @@ def main():
         }
         st, body = http(admin, "POST", "/api/rules",
                         {"rule": new_rule, "source": "manual"})
-        R.check(st == 200, f"R1 POST /api/rules 追加新规则 → 200 (got {st}: {body})")
+        R.check(st == 200, f"R1 POST /api/rules append new rule -> 200 (got {st}: {body})")
         oka, names_a = rules_stats(rules_path)
         R.check(oka and len(names_a) == len(names_before) + 1
                 and names_a[:len(names_before)] == names_before,
-                "R1a 非空追加后 YAML 可解析 + 原规则保序完整（v0.6.5 修复点）")
-        R.check(oka and "e2e_v065_rule" in names_a, "R1b 新规则已写入")
+                "R1a YAML parseable after non-empty append + original rules order intact (v0.6.5 fix)")
+        R.check(oka and "e2e_v065_rule" in names_a, "R1b new rule written")
 
         upd = {**new_rule, "severity": "CRITICAL", "description": "updated by e2e"}
         st, body = http(admin, "PUT", "/api/rules/e2e_v065_rule",
                         {"rule": upd, "source": "manual"})
-        R.check(st == 200, f"R2 PUT /api/rules/{{name}} → 200 (got {st}: {body})")
+        R.check(st == 200, f"R2 PUT /api/rules/{{name}} -> 200 (got {st}: {body})")
         oku, names_u = rules_stats(rules_path)
         sev = ""
         if oku:
@@ -225,16 +225,16 @@ def main():
                 rules_path.read_text(encoding="utf-8"))["rules"]
                 if r.get("name") == "e2e_v065_rule")
         R.check(oku and sev == "CRITICAL" and names_u == names_a,
-                "R2a 更新生效 (severity=CRITICAL) 且条目保序")
+                "R2a update took effect (severity=CRITICAL) and entry order preserved")
 
         st, _ = http(admin, "DELETE", "/api/rules/e2e_v065_rule")
-        R.check(st == 200, f"R3 DELETE /api/rules/{{name}} → 200 (got {st})")
+        R.check(st == 200, f"R3 DELETE /api/rules/{{name}} -> 200 (got {st})")
         okd, names_d = rules_stats(rules_path)
         R.check(okd and names_d == names_before,
-                "R3a 删除后回到初始状态且 YAML 可解析")
+                "R3a returned to initial state after delete and YAML parseable")
 
         st, _ = http(admin, "DELETE", "/api/rules/__no_such_rule__")
-        R.check(st == 404, f"R4 删除不存在规则 → 404 (got {st})")
+        R.check(st == 404, f"R4 delete non-existent rule -> 404 (got {st})")
 
         st, body = http(admin, "GET", "/api/rules/audit")
         audit = body.get("audit", []) if st == 200 else []
@@ -243,19 +243,19 @@ def main():
         has_upd = any(a.get("action") == "update_rule"
                       and a.get("rule_name") == "e2e_v065_rule"
                       and a.get("user") == "admin" for a in audit)
-        R.check(has_add and has_upd, "R5 审计留痕含 add_rule + update_rule(admin)")
+        R.check(has_add and has_upd, "R5 audit trail contains add_rule + update_rule(admin)")
 
-        print("== [4/6] 白名单 e2e ==")
+        print("== [4/6] Whitelist e2e ==")
         future, past = iso(3600), iso(-3600)
         st, body = http(admin, "POST", "/api/whitelist",
                         {"kind": "comm", "match": "e2e-curl",
-                         "valid_until": future, "note": "e2e 临时放行"})
+                         "valid_until": future, "note": "e2e temporary allow"})
         wid = body.get("id")
-        R.check(st == 200 and bool(wid), f"W1 新增白名单 → 200/id={wid} (got {st}: {body})")
+        R.check(st == 200 and bool(wid), f"W1 add whitelist -> 200/id={wid} (got {st}: {body})")
         st, body = http(admin, "GET", "/api/whitelist")
         items = [w for w in body.get("whitelist", []) if w.get("match") == "e2e-curl"]
         R.check(len(items) == 1 and items[0].get("active") is True,
-                "W1a 列表可见且 active=true")
+                "W1a visible in list and active=true")
 
         http(admin, "POST", "/api/whitelist",
              {"kind": "comm", "match": "e2e-curl",
@@ -263,21 +263,21 @@ def main():
         st, body = http(admin, "GET", "/api/whitelist")
         dup = [w for w in body.get("whitelist", []) if w.get("match") == "e2e-curl"]
         R.check(len(dup) == 1 and dup[0].get("id") == wid,
-                "W2 同 match 幂等：不重复入库且 id 不变")
+                "W2 same match idempotent: no duplicate entry and id unchanged")
 
         st, _ = http(admin, "POST", "/api/whitelist",
                      {"kind": "bogus", "match": "x",
                       "valid_until": future, "note": "n"})
-        R.check(st == 400, f"W3a kind 非法 → 400 (got {st})")
+        R.check(st == 400, f"W3a invalid kind -> 400 (got {st})")
         st, _ = http(admin, "POST", "/api/whitelist",
                      {"kind": "comm", "match": "x", "valid_until": future})
-        R.check(st == 400, f"W3b 缺 note → 400 (got {st})")
+        R.check(st == 400, f"W3b missing note -> 400 (got {st})")
 
         st, _ = http(admin, "DELETE", f"/api/whitelist/{wid}")
-        R.check(st == 200, f"W4 DELETE /api/whitelist/{{id}} → 200 (got {st})")
+        R.check(st == 200, f"W4 DELETE /api/whitelist/{{id}} -> 200 (got {st})")
         st, body = http(admin, "GET", "/api/whitelist")
         R.check(not any(w.get("id") == wid for w in body.get("whitelist", [])),
-                "W4a 删除后不可见")
+                "W4a not visible after delete")
 
         st, body = http(admin, "POST", "/api/whitelist",
                         {"kind": "container", "match": "e2e-expired",
@@ -287,7 +287,7 @@ def main():
         it = next((w for w in body.get("whitelist", [])
                    if w.get("match") == "e2e-expired"), None)
         R.check(it is not None and it.get("active") is False,
-                "W5 过期条目 active=false（告警恢复）")
+                "W5 expired entry active=false (alerts resume)")
         if eid:
             http(admin, "DELETE", f"/api/whitelist/{eid}")
 
@@ -295,18 +295,18 @@ def main():
         analyst = new_opener()
         st, _ = http(analyst, "POST", "/api/auth/login",
                      {"username": "test", "password": pw_test})
-        R.check(st == 200, f"test(analyst) 登录 → 200 (got {st})")
+        R.check(st == 200, f"test(analyst) login -> 200 (got {st})")
         st, _ = http(analyst, "GET", "/api/rules")
-        R.check(st == 200, f"RBAC GET /api/rules → 200 (got {st})")
+        R.check(st == 200, f"RBAC GET /api/rules -> 200 (got {st})")
         st, _ = http(analyst, "POST", "/api/rules",
                      {"rule": new_rule, "source": "manual"})
-        R.check(st == 403, f"RBAC POST /api/rules → 403 (got {st})")
+        R.check(st == 403, f"RBAC POST /api/rules -> 403 (got {st})")
         st, _ = http(analyst, "POST", "/api/whitelist",
                      {"kind": "comm", "match": "z",
                       "valid_until": future, "note": "n"})
-        R.check(st == 403, f"RBAC POST /api/whitelist → 403 (got {st})")
+        R.check(st == 403, f"RBAC POST /api/whitelist -> 403 (got {st})")
 
-        print("== [6/6] v0.6.5.1 修复点回归（P1/P2）==")
+        print("== [6/6] v0.6.5.1 fix regressions (P1/P2) ==")
         http(admin, "POST", "/api/whitelist",
              {"kind": "comm", "match": "e2e-readd",
               "valid_until": past, "note": "expired"})
@@ -317,11 +317,11 @@ def main():
         ri = next((w for w in body.get("whitelist", [])
                    if w.get("match") == "e2e-readd"), None)
         if ri and ri.get("active") is True:
-            R.ok("P1 过期后再 add(未来) → 重新生效")
+            R.ok("P1 re-add (future) after expiration -> reactivates")
         else:
-            R.probe("P1 过期后再 add(未来) 未重新生效 "
+            R.probe("P1 re-add (future) after expiration did not reactivate "
                     f"(active={ri.get('active') if ri else None}) — "
-                    "幂等分支命中已过期条目，需先 DELETE 才能续期")
+                    "idempotent branch matched expired entry, requires DELETE before renewal")
 
         http(admin, "POST", "/api/whitelist",
              {"kind": "comm", "match": "e2e-baddate",
@@ -330,24 +330,24 @@ def main():
         bi = next((w for w in body.get("whitelist", [])
                    if w.get("match") == "e2e-baddate"), None)
         if bi and bi.get("active") is True:
-            R.probe("P2 valid_until 非法格式被当作『永不过期』(active=true) — "
-                    "fail-open，建议 API 层校验 ISO 格式")
+            R.probe("P2 malformed valid_until treated as 'never expires' (active=true) — "
+                    "fail-open, recommend validating ISO format at API layer")
         else:
-            R.ok("P2 非法 valid_until 未 fail-open")
+            R.ok("P2 malformed valid_until did not fail-open")
 
         okf, names_f = rules_stats(rules_path)
         R.check(okf and names_f == names_before,
-                "FINAL rules.yaml 全程操作后仍等于初始 12 条且可解析")
+                "FINAL rules.yaml still matches initial 12 rules and is parseable after all operations")
     finally:
         stop()
 
     print("\n" + "=" * 60)
-    print(f"通过 {R.p} / 失败 {R.f} / 探针 {R.probes}")
+    print(f"Passed {R.p} / Failed {R.f} / Probes {R.probes}")
     if R.f == 0:
         shutil.rmtree(tmp, ignore_errors=True)
-        print("隔离副本已清理")
+        print("Isolated copy cleaned up")
     else:
-        print(f"失败，保留现场：{tmp}")
+        print(f"Failed, preserving workspace: {tmp}")
     print("=" * 60)
     return 1 if R.f else 0
 

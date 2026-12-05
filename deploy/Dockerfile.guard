@@ -1,42 +1,42 @@
-# eBPF Container Guard — DaemonSet 镜像 (v0.5.3)
-# K8s 模式: 容器内 in_cluster kubeconfig + 宿主 /sys + hostPID
-# 构建: docker build -f deploy/Dockerfile.guard -t ebpf-guard:v0.5.5 .
-# 部署: sudo k3s ctr images import <(docker save ebpf-guard:v0.5.5)
-#       kubectl apply -f deploy/k8s/
+# eBPF Container Guard — DaemonSet Image (v0.5.3)
+# K8s mode: in-cluster kubeconfig + host /sys + hostPID
+# Build: docker build -f deploy/Dockerfile.guard -t ebpf-guard:v0.5.5 .
+# Deploy: sudo k3s ctr images import <(docker save ebpf-guard:v0.5.5)
+#         kubectl apply -f deploy/k8s/
 FROM python:3.10-slim
 
-# libbpf.so.1 动态依赖: libz 自带, libelf 从宿主 COPY (apt 网络受限)
+# libbpf.so.1 dynamic deps: libz is built-in, libelf copied from host (for restricted apt networks)
 COPY deploy/libbpf/libelf.so.1.0.0 /usr/lib/x86_64-linux-gnu/libelf.so.1.0.0
 RUN ln -sf /usr/lib/x86_64-linux-gnu/libelf.so.1.0.0 \
     /usr/lib/x86_64-linux-gnu/libelf.so.1
 
-# pip 依赖 (guard 必需; streamlit 面板不打包)
+# pip dependencies (required by guard; streamlit panel is not packaged)
 RUN pip install --no-cache-dir pyyaml docker kubernetes
 
-# v0.5.5: tzdata — 事件时间戳用本地时区 (TZ env 需 zoneinfo, 否则容器 UTC 偏差 8h)
+# v0.5.5: tzdata — use local timezone for event timestamps (TZ env requires zoneinfo, otherwise container is off by 8h in UTC)
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
         tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# libbpf.so.1 (1.8.0, 版本化符号 ctypes 自动解析; 从 deploy/libbpf/ COPY)
-# 装载方式备忘 (2026-09 沙箱实测): 镜像内 vendored 方案依赖上方 COPY 的 libelf;
-#   host 裸机直跑 main.py 可 apt-get install libbpf1 (trixie 1.5.0-3, 自动带
-#   libelf1t64) 替代, 无需 LD_LIBRARY_PATH。库就绪后缺 CAP_SYS_ADMIN 时 CO-RE
-#   加载止于 bpf_object__load errno=1 (EPERM) — 运行需 privileged, 见
-#   deploy/k8s/daemonset.yaml securityContext。
+# libbpf.so.1 (1.8.0, versioned symbols resolved automatically by ctypes; copied from deploy/libbpf/)
+# Loading note (2026-09 sandbox verified): vendored approach in image depends on libelf copied above;
+#   on bare host running main.py directly, apt-get install libbpf1 (trixie 1.5.0-3, pulls in
+#   libelf1t64 automatically) can be used instead without LD_LIBRARY_PATH. Without CAP_SYS_ADMIN, CO-RE
+#   loading stops at bpf_object__load errno=1 (EPERM) — running requires privileged, see
+#   deploy/k8s/daemonset.yaml securityContext.
 COPY deploy/libbpf/libbpf.so.1.8.0 /usr/lib/x86_64-linux-gnu/libbpf.so.1.8.0
 RUN ln -sf /usr/lib/x86_64-linux-gnu/libbpf.so.1.8.0 \
     /usr/lib/x86_64-linux-gnu/libbpf.so.1
 
 WORKDIR /app
 
-# guard 代码 + 预编译 CO-RE 探针
+# guard code + precompiled CO-RE probes
 COPY main.py requirements.txt ./
 COPY src/ src/
 COPY config/ config/
 COPY .build/escape-detect.bpf.o .build/xdp-block.bpf.o .build/
 
-# 单实例锁文件 (容器内可写) + 日志目录 (hostPath 挂载)
+# Single-instance lockfile (writable in container) + log directory (hostPath mount)
 RUN mkdir -p /var/run /app/logs
 
 CMD ["python3", "main.py", "--runtime", "k8s"]

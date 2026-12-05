@@ -1,4 +1,4 @@
-"""📡 实时告警流 + 🚫 流量阻断记录 (v0.3.7)"""
+"""📡 Live Alert Stream + 🚫 Network Block Records (v0.3.7)"""
 
 import sys
 from pathlib import Path
@@ -11,16 +11,16 @@ from common import load_events, load_decisions
 
 
 def run():
-    st.title("📡 实时告警流")
+    st.title("📡 Live Alert Stream")
 
     events = load_events()
     decisions = load_decisions()
 
     if events.empty:
-        st.info("暂无事件数据 — guard 检测到攻击后自动出现")
+        st.info("No events yet — alerts will appear here once guard detects attacks")
         return
 
-    # 容器级判决联动
+    # Container-level decision join
     if not decisions.empty and 'container_id' in decisions.columns:
         dec_map = dict(zip(decisions['container_id'].astype(str),
                            decisions['decision']))
@@ -40,13 +40,13 @@ def run():
         hide_index=True,
     )
 
-    # 流量阻断记录
-    st.header("🚫 流量阻断记录")
+    # Network block records
+    st.header("🚫 Network Block Records")
     blocked = events[
         events.get('netblocked', pd.Series(dtype=bool)).fillna(False) == True
     ] if 'netblocked' in events.columns else events.iloc[0:0]
     if blocked.empty:
-        st.caption("暂无流量阻断记录")
+        st.caption("No network block records")
     else:
         cols = [c for c in ['timestamp', 'container_id', 'rule']
                 if c in blocked.columns]

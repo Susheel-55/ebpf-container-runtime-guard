@@ -1,47 +1,31 @@
-# ADR-053: 资产清单运行时共存 + 运行时筛选
+# ADR-053: Asset List Runtime Coexistence + Runtime Filter
 
-## 状态
-Accepted (v0.6.5.2) — 2026-09-17 真机联调通过（guard sudo+BPF 与面板同时运行，
-`/api/assets` 实测返回 k8s 9 pod + docker 4 容器；门禁 71/71、单测 186）。
+## Status
+Accepted (v0.6.5.2) — Verified on 2026-09-17 with live co-debugging (guard `sudo`+BPF and panel running concurrently; `/api/assets` returned 9 K8s pods + 4 Docker containers; 71/71 gate checks, 186 unit tests).
 
-## 背景
-v0.6.4（ADR-051）的前端统一资产清单已能把 pod 与容器归一化成同一张表，但
-后端 `/api/assets` 仍是**二选一**：`_k8s_client_v1()` 可读就只返回 k8s pod，
-否则才走 docker 容器。开发机同时存在 k3s（`learning-ebpf`）与 rootless docker
-时，资产页只能看到 pod，本机容器完全不可见 —— 要看到容器只能改 `HOME` 让
-kubeconfig 加载失败来"骗"过运行时判定（调试期的临时手段，不能作为产品行为）。
+## Context
+v0.6.4 (ADR-051) introduced a unified frontend asset list normalizing pods and containers into the same table, but the backend `/api/assets` remained **either/or**: if `_k8s_client_v1()` was readable, it only returned K8s pods, falling back to Docker containers only otherwise. When the dev machine ran both k3s (`learning-ebpf`) and rootless Docker simultaneously, the Assets page only showed pods while local containers were completely invisible—seeing containers required changing `HOME` to make kubeconfig fail to load and "trick" runtime detection (a debugging workaround, unacceptable as product behavior).
 
-根因是运行时被当成**部署形态**（DaemonSet=k8s / 单机=docker）而非**数据来源**：
-在实际的混合节点上两者可以同时存在，面板没有理由只显示其中一种。
+The root cause was treating runtime as a **deployment mode** (DaemonSet = K8s / standalone = Docker) rather than a **data source**: on a real hybrid node, both can coexist, and the panel has no reason to hide one of them.
 
-## 决策
-- **后端两路独立采集、合并返回**：k8s 与 docker 各自 try/except，成功则把
-  结果并入同一响应（`nodes`/`services` 来自 k8s，`containers` 来自 docker），
-  并新增 `runtimes: ['k8s','docker']` 与合并后的 `total`；单路失败只追加到
-  `error`，**不影响另一路**。
-- **前端运行时筛选**：资产页筛选栏新增「运行时」多选（`k8s Pod` /
-  `Docker 容器`），默认空 = 全显示；筛选谓词**同时用于拓扑图与资产清单**，
-  避免两处各筛各的（v0.6.4 的教训：筛选只作用拓扑、列表纹丝不动）。
-- **计数与标注**：顶部显示 `k8s N · Docker M`，两者都有时标注「同机共存」。
-- **向后兼容**：只新增字段（`runtimes`、docker 条目的 `asset_id`），不删除
-  既有字段，旧前端仍可读 `nodes`/`containers`。
+## Decision
+- **Backend independent dual-path collection, merged response**: K8s and Docker each run in their own `try/except`; on success, results merge into the same response (`nodes`/`services` from K8s, `containers` from Docker), adding `runtimes: ['k8s','docker']` and the combined `total`; single-path failure only appends to `error`, **without affecting the other path**.
+- **Frontend runtime filter**: Added a "Runtime" multi-select (`k8s Pod` / `Docker Container`) to the Assets filter bar, defaulting to empty = show all; the filter predicate **applies to both the topology graph and the asset list**, avoiding separate filtering (lesson from v0.6.4: filters only affected topology while the list stayed static).
+- **Counts and badge**: Top bar displays `k8s N · Docker M`, with a "Coexisting on host" badge when both are present.
+- **Backward compatibility**: Only adds new fields (`runtimes`, `asset_id` on Docker items) without removing existing fields, so older frontends can still read `nodes`/`containers`.
 
-## 备选方案
-- **保留二选一 + 手动切换开关**：仍把运行时当互斥部署形态，用户在混合节点上
-  必须来回切换才能看全，且"当前看到的是哪一半"要靠记忆。
-- **前端发两次请求合并**：`/api/assets?runtime=k8s` + `?runtime=docker`。
-  接口更"RESTful"，但首屏要等两个独立往返、失败语义分散在客户端，且已有
-  的 `total/services` 聚合口径会被拆散。后端合并在服务端一次收敛更简单。
+## Alternatives
+- **Keep either/or + manual toggle**: Still treats runtimes as mutually exclusive deployment modes; users on hybrid nodes have to toggle back and forth to see everything and remember "which half they are currently viewing."
+- **Frontend makes two requests and merges**: `/api/assets?runtime=k8s` + `?runtime=docker`. More "RESTful," but initial render waits for two independent round-trips, failure semantics scatter to the client, and existing `total`/`services` aggregation would split. Merging on the backend converges cleanly in one place.
 
-## 后果
-- ✅ 混合节点上 pod 与容器同时可见，无需环境 trick
-- ✅ 单路故障隔离（k8s API 挂了仍能看到本机容器，反之亦然）
-- ✅ 拓扑 / 清单 / 计数共用一套运行时谓词，不会出现"图里没了、表里还在"
-- ❌ 资产页每次刷新要打两次外部依赖（k8s API + docker socket），首屏延迟略增
-- 📝 "服务暴露"表仍只来自 k8s（docker 无 Service 概念，保持为空）
-- 📝 docker 侧仍只列**运行中**容器（`containers.list()` 默认）；已退出容器
-  是否纳入资产清单留待后续（与生命周期语义相关，不在本决策范围）
+## Consequences
+- ✅ Pods and containers are simultaneously visible on hybrid nodes without environment tricks
+- ✅ Single-path fault isolation (if the K8s API goes down, local containers remain visible, and vice versa)
+- ✅ Topology / list / counts share one runtime predicate, preventing "gone from graph, still in table"
+- ❌ Each Assets page refresh hits two external dependencies (K8s API + Docker socket), slightly increasing initial load latency
+- 📝 "Exposed Services" table still comes only from K8s (Docker has no Service concept, remains empty)
+- 📝 Docker side still lists only **running** containers (`containers.list()` default); whether exited containers should be included in the asset list is deferred (related to lifecycle semantics, out of scope for this decision)
 
-## 关联
-- ADR-051（资产确认闭环 / 统一资产清单）、ADR-050（资产推断 + 状态落盘）
-- 决策 #51（渲染级验收）、决策 #55（本地，本决策的决策记录）
+## Related
+- ADR-051 (Asset confirmation loop / unified asset list), ADR-050 (Asset inference + state persistence)
+- Decision #51 (Render-level acceptance), Decision #55 (local, decision record for this ADR)

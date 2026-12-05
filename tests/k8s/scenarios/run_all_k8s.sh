@@ -1,9 +1,9 @@
 #!/bin/bash
-# run_all_k8s.sh — k3s 逃逸场景测试套件一键运行 (v0.5.5)
+# run_all_k8s.sh — k3s escape scenario test suite runner (v0.5.5)
 #
-# 用法: sudo bash run_all_k8s.sh [场景名]
-#   不带参数: 运行全部 6 个场景
-#   带参数:   只运行指定场景 (如 test_k8s_procfs_mount.sh)
+# Usage: sudo bash run_all_k8s.sh [scenario_name]
+#   No args: run all 6 scenarios
+#   With arg: run only the specified scenario (e.g. test_k8s_procfs_mount.sh)
 set -e
 cd "$(dirname "$0")"
 
@@ -21,7 +21,7 @@ if [ $# -gt 0 ]; then
 fi
 
 echo "=============================================="
-echo "  eBPF Container Guard — k3s 逃逸场景测试套件"
+echo "  eBPF Container Guard — k3s Escape Scenario Test Suite"
 echo "=============================================="
 echo ""
 
@@ -31,7 +31,7 @@ TOTAL_FAIL=0
 for s in "${SCENARIOS[@]}"; do
     echo ""
     echo "##############################################"
-    echo "# 运行场景: $s"
+    echo "# Running scenario: $s"
     echo "##############################################"
     if sudo bash "$s"; then
         TOTAL_PASS=$((TOTAL_PASS + 1))
@@ -42,8 +42,8 @@ done
 
 echo ""
 echo "=============================================="
-echo "  场景套件汇总"
+echo "  Scenario Suite Summary"
 echo "=============================================="
-echo "  通过: $TOTAL_PASS  失败: $TOTAL_FAIL"
-[ $TOTAL_FAIL -eq 0 ] && echo "  🎉 全部场景通过" || echo "  ⚠️ 有场景失败"
+echo "  Passed: $TOTAL_PASS  Failed: $TOTAL_FAIL"
+[ $TOTAL_FAIL -eq 0 ] && echo "  🎉 All scenarios passed" || echo "  ⚠️ Some scenarios failed"
 exit $TOTAL_FAIL

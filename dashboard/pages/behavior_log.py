@@ -1,4 +1,4 @@
-"""行为日志 — 全量 syscall 事件检索 (v0.3.10)
+"""Behavior Log — Full syscall event search (v0.3.10)
 
 Read-only analyzer: filter by event_type / container / comm / time range.
 Loads from behaviors.log written by BehaviorLogger.
@@ -13,56 +13,56 @@ from common import load_behavior_log
 # ================================================================
 # Sidebar: filter controls
 # ================================================================
-st.sidebar.header("🔍 筛选条件")
+st.sidebar.header("🔍 Filters")
 
 # --- Time range ---
 TIME_OPTIONS = {
-    "最近 1 分钟": timedelta(minutes=1),
-    "最近 5 分钟": timedelta(minutes=5),
-    "最近 30 分钟": timedelta(minutes=30),
-    "全部": None,
-    "自定义": "custom",
+    "Last 1 min": timedelta(minutes=1),
+    "Last 5 min": timedelta(minutes=5),
+    "Last 30 min": timedelta(minutes=30),
+    "All": None,
+    "Custom": "custom",
 }
 time_label = st.sidebar.selectbox(
-    "时间范围", list(TIME_OPTIONS.keys()), index=2
+    "Time Range", list(TIME_OPTIONS.keys()), index=2
 )
 time_delta = TIME_OPTIONS[time_label]
 
 custom_start = custom_end = None
-if time_label == "自定义":
+if time_label == "Custom":
     col1, col2 = st.sidebar.columns(2)
-    custom_start = col1.date_input("开始日期", datetime.now().date())
-    custom_end = col2.date_input("结束日期", datetime.now().date())
+    custom_start = col1.date_input("Start Date", datetime.now().date())
+    custom_end = col2.date_input("End Date", datetime.now().date())
 
 # --- Event type ---
 EVENT_TYPES = ["mount", "ptrace", "execve", "connect", "openat", "capset"]
 selected_types = st.sidebar.multiselect(
-    "行为类型", EVENT_TYPES, default=EVENT_TYPES,
-    help="空 = 不筛选"
+    "Event Types", EVENT_TYPES, default=EVENT_TYPES,
+    help="Empty = no filter"
 )
 
 # --- Container filter ---
-st.sidebar.markdown("**容器/宿主机**")
+st.sidebar.markdown("**Container / Host**")
 host_filter = st.sidebar.radio(
-    "范围", ["全部", "仅容器", "仅宿主机(host)"], horizontal=True,
+    "Scope", ["All", "Containers Only", "Host Only"], horizontal=True,
     label_visibility="collapsed"
 )
 
 # --- Page size ---
-page_size = st.sidebar.selectbox("每页行数", [50, 100, 200, 500], index=0)
+page_size = st.sidebar.selectbox("Rows per page", [50, 100, 200, 500], index=0)
 
 # ================================================================
 # Main area
 # ================================================================
-st.title("📋 全量行为日志")
-st.caption("所有 eBPF syscall 事件的原始记录。筛选后查看，高频事件不会自动滚动。")
+st.title("📋 Full Behavior Log")
+st.caption("Raw records of all eBPF syscall events. Filter to inspect; high-frequency events do not auto-scroll.")
 
 # Load data (in fragment so it auto-refreshes)
 @st.fragment(run_every=5)
 def _render():
     df = load_behavior_log()
     if df.empty:
-        st.info("behaviors.log 为空或不存在，请确认 guard 已启动且 behavior_log 已启用。")
+        st.info("behaviors.log is empty or missing; confirm guard is running with behavior_log enabled.")
         return
 
     # Apply filters
@@ -84,13 +84,13 @@ def _render():
         filtered = filtered[filtered["event_type"].isin(selected_types)]
 
     # Host filter
-    if host_filter == "仅容器":
+    if host_filter == "Containers Only":
         filtered = filtered[filtered["container_id"] != "host"]
-    elif host_filter == "仅宿主机(host)":
+    elif host_filter == "Host Only":
         filtered = filtered[filtered["container_id"] == "host"]
 
     if filtered.empty:
-        st.info("筛选条件下无匹配记录。")
+        st.info("No matching records under current filters.")
         return
 
     # Sort newest first
@@ -100,8 +100,8 @@ def _render():
     container_ids = sorted(filtered["container_id"].dropna().unique())
     with st.sidebar:
         sel_containers = st.multiselect(
-            "容器 ID", container_ids, default=[],
-            help="空 = 不筛选"
+            "Container ID", container_ids, default=[],
+            help="Empty = no filter"
         )
 
     if sel_containers:
@@ -109,21 +109,21 @@ def _render():
 
     # Build display columns
     display_cols = {
-        "timestamp": "时间",
-        "event_type": "行为类型",
-        "container_id": "容器",
-        "comm": "进程",
+        "timestamp": "Time",
+        "event_type": "Event Type",
+        "container_id": "Container",
+        "comm": "Process",
         "pid": "PID",
         "uid": "UID",
-        "target_path": "路径",
-        "fstype": "文件系统",
-        "target_pid": "目标 PID",
-        "request": "请求",
+        "target_path": "Path",
+        "fstype": "Filesystem",
+        "target_pid": "Target PID",
+        "request": "Request",
     }
     # Add daddr:dport composite
     has_net = filtered["daddr"].notna().any()
     if has_net:
-        filtered["目标地址"] = filtered.apply(
+        filtered["Target Address"] = filtered.apply(
             lambda r: (
                 f"{((int(r['daddr'])>>24)&0xFF)}."
                 f"{((int(r['daddr'])>>16)&0xFF)}."
@@ -133,7 +133,7 @@ def _render():
             ) if pd.notna(r["daddr"]) else "",
             axis=1,
         )
-        display_cols["目标地址"] = "目标地址"
+        display_cols["Target Address"] = "Target Address"
 
     available = [c for c in display_cols if c in filtered.columns]
     shown = filtered[available].rename(columns=display_cols)
@@ -142,7 +142,7 @@ def _render():
     total = len(shown)
     total_pages = max(1, (total + page_size - 1) // page_size)
     page = st.number_input(
-        f"页 (共 {total} 条)", min_value=1, max_value=total_pages,
+        f"Page ({total} total)", min_value=1, max_value=total_pages,
         value=1,
     )
     start = (page - 1) * page_size
@@ -155,6 +155,6 @@ def _render():
         height=min(45 * (end - start) + 10, 600),
     )
 
-    st.caption(f"第 {page}/{total_pages} 页 · {total} 条匹配")
+    st.caption(f"Page {page}/{total_pages} · {total} matching records")
 
 _render()

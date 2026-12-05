@@ -7,7 +7,7 @@ microsecond latency, pure kernel space. Compatible interface with
 NetBlocker (iptables backend): block / unblock / list_blocks / cleanup.
 
 Requires root; loads .build/xdp-block.bpf.o via BpfRuntime (libbpf CO-RE,
-自研 ctypes 加载层) and attaches to the given interface (default: docker0).
+custom ctypes loader) and attaches to the given interface (default: docker0).
 """
 
 import ctypes as ct
@@ -64,8 +64,8 @@ class CompositeNetBlocker:
     def list_iptables(self) -> list:
         return self.iptables.list_iptables()
 
-    # v0.6.3 (ADR-050 顺风车): replay 透传到 iptables 层 — XDP 不在镜像内
-    # (bpftool 缺失, 已知限制), 重放覆盖实际生效的 FORWARD DROP
+    # v0.6.3 (ADR-050): replay passes through to iptables layer — XDP is not in the image
+    # (bpftool missing, known limitation); replay covers the active FORWARD DROP rules
     def replay(self) -> int:
         return self.iptables.replay()
 
@@ -123,7 +123,7 @@ class XDPNetBlocker:
         ip_be = self._ip_to_be(ip)
         try:
             if port == 0:
-                # 整 IP 阻断
+                # Whole-IP block
                 k = BlockIpKey(ip=ip_be)
                 self.bpf["block_ip_map"][k] = ct.c_uint32(1)
             else:

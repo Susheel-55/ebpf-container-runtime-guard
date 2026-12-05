@@ -17,7 +17,7 @@ import pandas as pd
 
 # ================================================================
 # Paths (unified to logs/ — main.py writes here since v0.5.2)
-# GUARD_LOGS_DIR 可覆盖: k8s DaemonSet 部署时日志在 /var/lib/ebpf-guard
+# Can be overridden by GUARD_LOGS_DIR: in k8s DaemonSet deployments, logs live in /var/lib/ebpf-guard
 # ================================================================
 import os as _os
 SCRIPT_DIR = Path(__file__).parent.parent.resolve()
@@ -41,9 +41,9 @@ REFRESH_SECONDS = 3
 
 
 def _read_jsonl(path, tail_lines: int = None) -> pd.DataFrame:
-    """Read JSONL into DataFrame. tail_lines: 只解析尾部 N 行 (大文件性能)。
+    """Read JSONL into DataFrame. tail_lines: only parse the last N lines (for large-file performance).
 
-    path 可为 str (轮转文件 glob) 或 Path。
+    path can be a str (glob for rotated files) or Path.
     """
     if isinstance(path, str):
         path = Path(path)
@@ -52,7 +52,7 @@ def _read_jsonl(path, tail_lines: int = None) -> pd.DataFrame:
     rows = []
     try:
         if tail_lines:
-            # 尾部窗口: deque 只保留最后 N 行, 避免全量解析
+            # Tail window: deque keeps only the last N lines to avoid full parsing
             from collections import deque
             with open(path, 'r') as f:
                 tail = deque(f, maxlen=tail_lines)
@@ -72,7 +72,7 @@ def _read_jsonl(path, tail_lines: int = None) -> pd.DataFrame:
 
 
 def load_events(limit: int = 0) -> pd.DataFrame:
-    """Load events.log (JSONL). v0.5.6: limit>0 只解析尾部 N 行 (15MB+ 提速)。"""
+    """Load events.log (JSONL). v0.5.6: limit>0 only parses the last N lines (15MB+ speedup)."""
     df = _read_jsonl(EVENTS_LOG, tail_lines=limit or None)
     if not df.empty and 'timestamp' in df.columns:
         df['timestamp'] = pd.to_datetime(df['timestamp'], errors='coerce')
@@ -92,8 +92,8 @@ def load_ai_results() -> pd.DataFrame:
 def load_behavior_log(limit: int = 0) -> pd.DataFrame:
     """Load behaviors.log tail (v0.3.10 — ALL syscall events).
 
-    v0.5.6 性能: 文件可达数十 MB, 全量读入 pandas 每次 ~2s。
-    limit>0 时只解析尾部 N 行 (deque 窗口), 面板轮询足够。
+    v0.5.6 performance: file can reach tens of MB; full pandas load takes ~2s each time.
+    When limit>0, only parse the last N lines (deque window), sufficient for panel polling.
     """
     df = _read_jsonl(BEHAVIORS_LOG, tail_lines=limit or None)
     if not df.empty and 'timestamp' in df.columns:
@@ -102,11 +102,11 @@ def load_behavior_log(limit: int = 0) -> pd.DataFrame:
 
 
 def load_behavior_rotated(limit: int = 0) -> pd.DataFrame:
-    """Load behaviors.log 含轮转文件 (v0.5.8 attack-chain 用)。
+    """Load behaviors.log including rotated files (for v0.5.8 attack-chain).
 
-    行为按天轮转 (behaviors.log.YYYY-MM-DD) — 攻击链查询可能跨天,
-    需读当前文件 + 最近轮转文件。limit=0 全量 (攻击链低频, 需完整
-    时间窗); limit>0 时每文件取尾部 N 行。
+    Behaviors rotate daily (behaviors.log.YYYY-MM-DD) — attack chain queries may span days,
+    so both the current file and recent rotated files must be read. limit=0 loads all (attack chain
+    is low-frequency and needs the full time window); limit>0 takes the last N lines per file.
     """
     import glob as _glob
     files = [BEHAVIORS_LOG] + sorted(
@@ -148,13 +148,13 @@ def update_rule(rule_name: str, new_rule: dict, source: str = "manual",
             new_rule['condition'] = _map_falco_fields(new_rule['condition'])
         norm, err = normalize_ai_rule(new_rule)
         if err is not None:
-            return False, f"规则 schema 非法: {err}"
+            return False, f"Invalid rule schema: {err}"
         try:
             validate_rule(norm)
         except ValueError as e:
-            return False, f"规则校验失败: {e}"
+            return False, f"Rule validation failed: {e}"
         new_rule = norm
-        new_rule['name'] = rule_name  # 保持原名, 避免改名错乱
+        new_rule['name'] = rule_name  # Keep original name to avoid rename mismatch
 
         import yaml
         import json as _json
@@ -164,7 +164,7 @@ def update_rule(rule_name: str, new_rule: dict, source: str = "manual",
         idx = next((i for i, r in enumerate(rules)
                     if r.get('name') == rule_name), None)
         if idx is None:
-            return False, f"规则 {rule_name} 不存在"
+            return False, f"Rule {rule_name} does not exist"
         rules[idx] = new_rule
         data['rules'] = rules
         out = yaml.safe_dump(data, allow_unicode=True, sort_keys=False,
@@ -179,7 +179,7 @@ def update_rule(rule_name: str, new_rule: dict, source: str = "manual",
         _sync_rules_to_configmap()
         return True, None
     except Exception as e:
-        return False, f"规则更新失败: {e}"
+        return False, f"Failed to update rule: {e}"
 
 
 def remove_rule(rule_name: str, user: str = "") -> tuple:
@@ -196,7 +196,7 @@ def remove_rule(rule_name: str, user: str = "") -> tuple:
         rules = data.get('rules') or []
         removed = [r for r in rules if r.get('name') == rule_name]
         if not removed:
-            return False, f"规则 {rule_name} 不存在"
+            return False, f"Rule {rule_name} does not exist"
         data['rules'] = [r for r in rules if r.get('name') != rule_name]
         out = yaml.safe_dump(data, allow_unicode=True, sort_keys=False,
                              default_flow_style=False)
@@ -209,7 +209,7 @@ def remove_rule(rule_name: str, user: str = "") -> tuple:
         _sync_rules_to_configmap()
         return True, None
     except Exception as e:
-        return False, f"规则删除失败: {e}"
+        return False, f"Failed to delete rule: {e}"
 
 
 def load_rule_audit() -> pd.DataFrame:
@@ -237,8 +237,8 @@ def load_ai_config() -> dict:
 
 
 # ================================================================
-# AI Profiles (v0.5.7) — 多配置管理 (方案 B: profiles 是源,
-# ai_config.yaml 仅激活快照, guard 热加载零改动)
+# AI Profiles (v0.5.7) — Multi-profile management (Option B: profiles as source of truth,
+# ai_config.yaml is active snapshot only, zero changes to guard hot-reload)
 # ================================================================
 
 AI_PROFILES_PATH = SCRIPT_DIR / "config" / "ai_profiles.yaml"
@@ -263,7 +263,7 @@ def _save_profiles_raw(data: dict):
 
 
 def load_ai_profiles() -> dict:
-    """返回 {active, profiles: [{name, base_url, model, thresholds, api_key_masked}]}"""
+    """Return {active, profiles: [{name, base_url, model, thresholds, api_key_masked}]}"""
     data = _load_profiles_raw()
     active = data.get('active', '')
     profiles = data.get('profiles', {})
@@ -280,10 +280,10 @@ def load_ai_profiles() -> dict:
 
 
 def get_profile_api_key(name: str = "") -> str:
-    """返回指定配置（默认 active）的明文 api_key；找不到返回 ''。
+    """Return plaintext api_key for the given profile (default: active); '' if not found.
 
-    面板「获取模型」时前端只持有掩码（ai.api_key 为空），
-    需要回落到已保存的配置才能调用 /models。
+    When fetching models in the panel, the frontend only holds the masked value (ai.api_key is empty),
+    so it needs to fall back to the saved profile to call /models.
     """
     try:
         data = _load_profiles_raw()
@@ -295,9 +295,9 @@ def get_profile_api_key(name: str = "") -> str:
 
 
 def save_ai_profile(name: str, cfg: dict) -> tuple:
-    """保存命名配置 (key 留空时保留原 key)。"""
+    """Save named profile (preserves existing key if api_key is left empty)."""
     if not name or not cfg.get('base_url'):
-        return False, "配置名和 base_url 必填"
+        return False, "Profile name and base_url are required"
     data = _load_profiles_raw()
     profiles = data.setdefault('profiles', {})
     old = profiles.get(name, {})
@@ -317,7 +317,7 @@ def delete_ai_profile(name: str) -> tuple:
     data = _load_profiles_raw()
     profiles = data.get('profiles', {})
     if name not in profiles:
-        return False, f"配置 {name} 不存在"
+        return False, f"Profile {name} does not exist"
     del profiles[name]
     if data.get('active') == name:
         data['active'] = next(iter(profiles), '')
@@ -326,15 +326,15 @@ def delete_ai_profile(name: str) -> tuple:
 
 
 def activate_ai_profile(name: str, thresholds: dict = None) -> tuple:
-    """切换: 更新 active + 写 ai_config.yaml 快照 (guard 热加载)。
+    """Switch profile: update active + write ai_config.yaml snapshot (guard hot-reload).
 
-    thresholds (v0.5.7): 可选 {auto_response_threshold, pending_review_threshold}
-    — 传入则保存回 profile 存储 (用户确认), 否则用 profile 原值。
+    thresholds (v0.5.7): optional {auto_response_threshold, pending_review_threshold}
+    — if provided, save back to profile storage (user-confirmed); otherwise keep profile's existing values.
     """
     data = _load_profiles_raw()
     profiles = data.get('profiles', {})
     if name not in profiles:
-        return False, f"配置 {name} 不存在"
+        return False, f"Profile {name} does not exist"
     data['active'] = name
     if thresholds:
         for k in ('auto_response_threshold', 'pending_review_threshold'):
@@ -345,22 +345,22 @@ def activate_ai_profile(name: str, thresholds: dict = None) -> tuple:
     cfg.pop('name', None)
     ok, err = save_ai_config(cfg)
     if not ok:
-        return False, f"快照写入失败: {err}"
+        return False, f"Failed to write snapshot: {err}"
     return True, None
 
 
 def sync_ai_snapshot():
-    """启动一致性 (v0.5.7): profiles 是源, ai_config.yaml 仅快照。
+    """Startup consistency (v0.5.7): profiles is source of truth, ai_config.yaml is snapshot only.
 
-    - 无 profiles 且 ai_config.yaml 存在 → 迁移为 default profile
-    - profiles 有 active → 覆盖写 ai_config.yaml (空/被手动改都收敛)
+    - No profiles and ai_config.yaml exists -> migrate to default profile
+    - profiles has active -> overwrite ai_config.yaml (converges even if empty or manually edited)
     """
     data = _load_profiles_raw()
     profiles = data.get('profiles', {})
     active = data.get('active', '')
     if not profiles:
-        # 存量迁移: ai_config.yaml → default profile
-        cfg = load_ai_config()  # masked — 需原始 key
+        # Legacy migration: ai_config.yaml -> default profile
+        cfg = load_ai_config()  # masked — need raw key
         raw = {}
         try:
             import yaml
@@ -374,7 +374,7 @@ def sync_ai_snapshot():
             data['profiles'] = {'default': raw}
             data['active'] = 'default'
             _save_profiles_raw(data)
-            print("[AI Profiles] 已从 ai_config.yaml 迁移为 default profile")
+            print("[AI Profiles] Migrated from ai_config.yaml to default profile")
         return
     if active not in profiles:
         active = next(iter(profiles))
@@ -382,18 +382,18 @@ def sync_ai_snapshot():
         _save_profiles_raw(data)
     ok, err = activate_ai_profile(active)
     if ok:
-        print(f"[AI Profiles] 快照已同步: active={active} → ai_config.yaml")
+        print(f"[AI Profiles] Snapshot synced: active={active} -> ai_config.yaml")
 
 
 def fetch_models(base_url: str, api_key: str) -> tuple:
-    """GET {base_url}/models (OpenAI 兼容, Bearer 鉴权) → 模型 id 列表。
+    """GET {base_url}/models (OpenAI-compatible, Bearer auth) -> list of model IDs.
 
-    Returns (models_list, error_msg)。
+    Returns (models_list, error_msg).
     """
     import urllib.request
     base = (base_url or '').rstrip('/')
     if not base:
-        return [], "base_url 必填"
+        return [], "base_url is required"
     try:
         req = urllib.request.Request(
             f"{base}/models",
@@ -403,7 +403,7 @@ def fetch_models(base_url: str, api_key: str) -> tuple:
         models = [m.get('id') for m in data.get('data', []) if m.get('id')]
         return models, None
     except Exception as e:
-        return [], f"获取模型失败: {e}"
+        return [], f"Failed to fetch models: {e}"
 
 
 # ================================================================
@@ -414,9 +414,9 @@ CONDITION_OPS = ["==", "neq", "startswith", "endswith", "contains", "glob"]
 
 
 def parse_condition_rows(rows) -> list:
-    """表单条件行 → condition 节点列表 (v0.4.0)。
+    """Form condition rows -> list of condition nodes (v0.4.0).
 
-    每行 (field, op, value): 空行跳过; 值含逗号 = OR 列表; == 为精确匹配。
+    Each row (field, op, value): skip empty rows; comma-separated values = OR list; == for exact match.
     (identical to dashboard/common.py — dashboard tests cover this)
     """
     nodes = []
@@ -432,29 +432,29 @@ def parse_condition_rows(rows) -> list:
     return nodes
 
 
-# Falco → 自研字段映射 (AI 建议规则兼容层, v0.5.6)
-# AI 输出 Falco 风格字段名, 引擎注册表是自研字段 — 入库前映射否则校验失败
+# Falco -> custom field mapping (AI suggested rule compatibility layer, v0.5.6)
+# AI outputs Falco-style field names, while the engine registry uses custom fields — map before ingestion or validation fails
 FALCO_FIELD_MAP = {
     'proc.name': 'comm',
     'proc.cmdline': 'target_path',
     'proc.pid': 'pid',
     'proc.uid': 'uid',
     'container.id': 'container_id',
-    'container.name': 'container_id',  # 无单独 name 字段, 映射到容器 ID
+    'container.name': 'container_id',  # No separate name field, map to container ID
     'fd.name': 'target_path',
     'fd.type': 'fstype',
-    'fd': 'target_path',  # 裸 fd → target_path (近似; 校验失败兜底)
+    'fd': 'target_path',  # Bare fd -> target_path (approximate; fallback on validation failure)
 }
-# 引擎不认识的 Falco 字段 — 丢弃该条件节点 (宁可简化不让入库失败)
+# Falco fields unknown to the engine — drop this condition node (prefer simplifying over failing ingestion)
 FALCO_DROP_FIELDS = ('evt.type', 'evt.arg', 'proc.anomaly', 'user.name',
                      'user.uid', 'group.name', 'group.uid')
 
 
 def _map_falco_fields(node):
-    """递归映射 condition 树里的 Falco 字段名为引擎字段。
+    """Recursively map Falco field names in the condition tree to engine fields.
 
-    v0.5.6: 无法映射的字段丢弃节点 (如 fd.startswith("0:") 对 connect
-    事件无语义) — AI 建议规则宁可简化, 不让校验失败阻塞入库。
+    v0.5.6: drop nodes with unmappable fields (e.g., fd.startswith("0:") has no semantics
+    for connect events) — prefer simplifying AI suggested rules over blocking ingestion on validation failure.
     """
     if not isinstance(node, dict):
         return node
@@ -473,7 +473,7 @@ def _map_falco_fields(node):
                      'fstype', 'daddr', 'dport', 'target_pid', 'request',
                      'open_flags', 'cap_effective', 'cap_permitted',
                      'timestamp', 'event_type')):
-                continue  # 未知字段丢弃
+                continue  # Drop unknown field
             out[field] = _map_falco_fields(v) if isinstance(v, dict) else v
     return out if out else None
 
@@ -490,25 +490,25 @@ def append_rule_to_yaml(rule: dict, source: str = "ai_suggestion",
             sys.path.insert(0, src_dir)
         from detector.rule_schema import normalize_ai_rule, validate_rule
 
-        # v0.5.6: AI 建议字段映射 (Falco → 引擎字段)
+        # v0.5.6: AI suggested field mapping (Falco -> engine fields)
         if source == "ai_suggestion" and 'condition' in rule:
             rule['condition'] = _map_falco_fields(rule['condition'])
 
         norm, err = normalize_ai_rule(rule)
         if err is not None:
-            return False, f"规则 schema 非法: {err}"
+            return False, f"Invalid rule schema: {err}"
         try:
             validate_rule(norm)
         except ValueError as e:
-            return False, f"规则校验失败: {e}"
+            return False, f"Rule validation failed: {e}"
         rule = norm
 
         import yaml
         import os as _os
         import tempfile as _tmp
-        # 与 update_rule/remove_rule 一致: 全量 read-modify-dump 重写,
-        # 保证条目风格恒定 (避免行尾 append 在已重写为列0风格的文件里
-        # 被解析成上一规则的嵌套块 → YAML 断裂)。
+        # Consistent with update_rule/remove_rule: full read-modify-dump rewrite,
+        # ensuring consistent entry style (prevents trailing append from being parsed
+        # as a nested block of the previous rule in a column-0 rewritten file -> YAML corruption).
         data = yaml.safe_load(open(RULES_PATH).read()) or {}
         rules = data.get('rules') or []
         rules.append(rule)
@@ -522,20 +522,20 @@ def append_rule_to_yaml(rule: dict, source: str = "ai_suggestion",
         _os.replace(tmp, RULES_PATH)
         log_rule_audit("add_rule", rule.get('name', 'unnamed'), source,
                        rule, user)
-        # v0.5.6: k8s 部署时同步 configmap — 容器 guard 读 configmap,
-        # 只写本地 rules.yaml 不生效 (架构断裂)
+        # v0.5.6: sync configmap in k8s deployment — container guard reads configmap,
+        # writing only local rules.yaml has no effect (architecture gap)
         _sync_rules_to_configmap()
         return True, None
     except Exception as e:
-        return False, f"规则写入失败: {e}"
+        return False, f"Failed to write rule: {e}"
 
 
 def _sync_rules_to_configmap():
-    """面板加规则后同步到 k8s configmap + 重启 guard。
+    """Sync to k8s configmap + restart guard after adding rules in the panel.
 
-    configmap 更新是 symlink 原子替换, 文件 mtime 不变 → guard 的
-    mtime watch 检测不到 → 必须 rollout restart 让新规则生效。
-    本地部署 (无 kubectl/非 k8s) 自动跳过。
+    configmap updates use atomic symlink replacement, so file mtime stays unchanged ->
+    guard's mtime watch won't detect it -> rollout restart is required for new rules to take effect.
+    Automatically skipped on local deployments (no kubectl / non-k8s).
     """
     try:
         import subprocess
@@ -547,24 +547,24 @@ def _sync_rules_to_configmap():
              '-n', 'kube-system', '--type', 'merge', '-p', patch],
             capture_output=True, text=True, timeout=30)
         if r.returncode != 0:
-            print(f"[Panel] configmap 同步失败: {r.stderr.strip()[:120]}")
+            print(f"[Panel] configmap sync failed: {r.stderr.strip()[:120]}")
             return
         r2 = subprocess.run(
             ['kubectl', 'rollout', 'restart', 'ds/ebpf-guard',
              '-n', 'kube-system'],
             capture_output=True, text=True, timeout=30)
         if r2.returncode == 0:
-            print("[Panel] 规则已同步 configmap + guard 重启生效")
+            print("[Panel] Rules synced to configmap + guard restarted")
     except Exception as e:
-        print(f"[Panel] configmap 同步失败 (本地部署可忽略): {e}")
+        print(f"[Panel] configmap sync failed (ignorable for local deployment): {e}")
 
 
 def log_rule_audit(action: str, rule_name: str, source: str,
                    rule_content: dict, user: str = ""):
     """Record a rule change to rules_audit.log (audit trail).
 
-    v0.5.6: user 字段 — 记录操作者 (API 从登录会话传入), 规则页溯源
-    "谁在什么时候允许规则入库"; 初始内置规则无审计条目显示 '-'.
+    v0.5.6: user field — records operator (passed from login session by API), for rule page provenance
+    "who allowed the rule into the repo and when"; initial built-in rules without audit entries show '-'.
     """
     entry = {
         'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S'),
@@ -601,7 +601,7 @@ def save_ai_config(cfg: dict) -> tuple:
                 shutil.copy2(backup, AI_CONFIG_PATH)
         except Exception:
             pass
-        return False, f"AI 配置写入失败: {e}"
+        return False, f"Failed to write AI config: {e}"
 
 
 def record_decision(container_id: str, decision: str, event_count: int = 1,
@@ -609,17 +609,17 @@ def record_decision(container_id: str, decision: str, event_count: int = 1,
                     event_ts: str = None):
     """Append a verdict to decisions.log (DecisionExecutor polls it every 2s).
 
-    v0.5.6: 写失败返回 (ok=False, err) — 面板进程可能无权写 k8s 日志目录
-    (root 拥有), 捕获避免 500; 由调用方提示用户。
-    v0.6.4: 新增 note (忽略/放行理由) + mode (manual/whitelist) — 三类判决
-    (confirmed/dismissed/ignored) 供 AI 基线学习区分的留痕字段。
+    v0.5.6: returns (ok=False, err) on write failure — panel process may lack permission to write
+    k8s log directory (owned by root); catch to avoid 500 and let caller notify the user.
+    v0.6.4: added note (ignore/allow reason) + mode (manual/whitelist) — audit trail fields
+    for AI baseline learning to distinguish the three verdict types (confirmed/dismissed/ignored).
     """
     entry = {
         'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S'),
         'container_id': container_id,
         'decision': decision,
-        # v0.6.7: 带 event_ts 即事件级判决（只驳回/确认这一条），
-        # 不带则是容器级（整批），消费方按 scope 区分
+        # v0.6.7: with event_ts = event-level verdict (dismiss/confirm only this event),
+        # without = container-level (entire batch); consumers distinguish by scope
         'scope': 'event' if event_ts else scope,
         'event_count': event_count,
         'mode': mode,
@@ -633,29 +633,29 @@ def record_decision(container_id: str, decision: str, event_count: int = 1,
             f.write(json.dumps(entry, ensure_ascii=False) + '\n')
         return True, None
     except PermissionError as e:
-        return False, (f"无权写入判决日志 {DECISIONS_LOG} — "
-                       f"k8s 部署请用 sudo 启动面板或 chmod 目录")
+        return False, (f"No permission to write decision log {DECISIONS_LOG} — "
+                       f"for k8s deployment, start the panel with sudo or chmod the directory")
     except Exception as e:
-        return False, f"判决写入失败: {e}"
+        return False, f"Failed to write decision: {e}"
 
 
 def get_container_profile(container_id: str):
     """Container metadata for human review (None if unavailable/deleted).
 
-    v0.5.6: 双运行时支持 — k8s (ns/pod) 用 Kubernetes API 查 pod,
-    Docker 用 docker API 查容器。此前只支持 Docker, k8s 逃逸容器
-    画像恒为 None (面板显示"画像不可用")。
+    v0.5.6: dual-runtime support — k8s (ns/pod) queries pod via Kubernetes API,
+    Docker queries container via docker API. Previously only Docker was supported, so k8s
+    escaped containers always had None profile (panel showed "Profile unavailable").
     """
     if not container_id:
         return None
-    # k8s 形态: display = ns/pod
+    # k8s format: display = ns/pod
     if '/' in container_id and not container_id.startswith(('sha256:', 'http')):
         return _k8s_pod_profile(container_id)
     return _docker_container_profile(container_id)
 
 
 def _k8s_pod_profile(container_id: str):
-    """k8s pod 画像: ns/pod → Kubernetes API 查主容器元数据。"""
+    """k8s pod profile: ns/pod -> query main container metadata via Kubernetes API."""
     try:
         ns, pod = container_id.split('/', 1)
         import sys as _sys
@@ -665,12 +665,12 @@ def _k8s_pod_profile(container_id: str):
         if str(SCRIPT_DIR / "src") not in _sys.path:
             _sys.path.insert(0, str(SCRIPT_DIR / "src"))
         from kubernetes import client as k8s_client
-        # v0.5.6: 缓存 k8s client — load_kubeconfig + 新建 client 每次
-        # 都做, 高频轮询下是主要耗时
+        # v0.5.6: cache k8s client — doing load_kubeconfig + creating a new client
+        # on every call was the main bottleneck under high-frequency polling
         v1 = getattr(_k8s_pod_profile, '_v1', None)
         if v1 is None:
             from core.kube_utils import load_kubeconfig
-            # k3s.yaml 是 root 600, 面板进程读不了 → 优先 ~/.kube/config 副本
+            # k3s.yaml is root 600, unreadable by panel process -> prefer ~/.kube/config copy
             home_cfg = str(Path.home() / ".kube" / "config")
             load_kubeconfig(home_cfg if _os.path.exists(home_cfg)
                             else "/etc/rancher/k3s/k3s.yaml")
@@ -681,13 +681,13 @@ def _k8s_pod_profile(container_id: str):
             return None
         c = p.spec.containers[0]
         status = p.status.phase
-        # 主容器运行状态 (Created/Running/Terminated)
+        # Main container runtime status (Created/Running/Terminated)
         cstatus = None
         for cs in (p.status.container_statuses or []):
             if cs.name == c.name:
                 cstatus = cs.state
                 break
-        # v0.5.8: creation_timestamp 是 UTC — 转本地时区显示
+        # v0.5.8: creation_timestamp is UTC — convert to local timezone for display
         created = str(p.metadata.creation_timestamp or '')[:19]
         try:
             from datetime import datetime as _dt
@@ -705,8 +705,8 @@ def _k8s_pod_profile(container_id: str):
             'status': status,
             'created': created,
             'privileged': privileged,
-            'ports': pod_ip or '无',
-            'pid': '—',  # k8s API 无宿主 PID (需 hostPID), 留占位
+            'ports': pod_ip or 'None',
+            'pid': '—',  # k8s API has no host PID (requires hostPID), placeholder
             'runtime': 'k8s',
         }
     except Exception:
@@ -714,7 +714,7 @@ def _k8s_pod_profile(container_id: str):
 
 
 def _docker_container_profile(container_id: str):
-    """Docker 容器画像 (原逻辑, v0.3.x)。"""
+    """Docker container profile (original logic, v0.3.x)."""
     try:
         import docker
         client = docker.from_env()
@@ -722,7 +722,7 @@ def _docker_container_profile(container_id: str):
         ports = c.attrs['NetworkSettings'].get('Ports') or {}
         port_str = ", ".join(
             f"{k}->{v[0]['HostPort']}" for k, v in ports.items() if v
-        ) if ports else "无"
+        ) if ports else "None"
         return {
             'name': c.name,
             'image': c.image.tags[0] if c.image.tags
@@ -750,10 +750,10 @@ TOKENS = TokenManager(str(SCRIPT_DIR / "config" / "tokens.yaml"),
 
 
 def ensure_initial_users() -> dict:
-    """首次启动(users.yaml 为空)创建内置账号, 返回 {username: password}。
+    """Create built-in accounts on first startup (when users.yaml is empty), returning {username: password}.
 
-    admin = 管理员, test = 安全员 (v0.5.6 用户指定; 运维不预设)。
-    密码随机生成, 打印到面板终端; 首次登录强制改密 (is_initial=True)。
+    admin = administrator, test = security operator (v0.5.6 user-specified; ops not preset).
+    Passwords are randomly generated and printed to the panel terminal; forced password change on first login (is_initial=True).
     """
     if AUTH.users:
         return {}
@@ -765,23 +765,23 @@ def ensure_initial_users() -> dict:
 
 
 # ================================================================
-# v0.6.4 (CSAI 基线学习): 临时白名单 — 有效期内抑制告警
-# 白名单是"检测规则页"的可管理子区 (带 valid_until 时效), 审计统一
-# 写 rules_audit.log; 到期由 guard 的 TTL 清理线程自动失效恢复告警。
-# 语义区分 (供 AI/事实面板学习):
-#   dismissed(误报) 与 ignored(放行/已知攻击) 两类白名单分开记录,
-#   各带 note 理由 — 基线学习可区分"该容器此行为正常" vs "已知风险豁免"。
+# v0.6.4 (CSAI baseline learning): Temporary whitelist — suppresses alerts during validity period
+# Whitelist is a manageable subsection of the "Detection Rules" page (with valid_until expiration),
+# audited to rules_audit.log; expiration is handled automatically by guard's TTL cleanup thread to resume alerts.
+# Semantic distinction (for AI/facts panel learning):
+#   dismissed (false positive) and ignored (allowed/known attack) whitelists are recorded separately,
+#   each with a note reason — baseline learning can distinguish "this behavior is normal for this container" vs "known risk exemption".
 # ================================================================
 WHITELIST_PATH = LOGS_DIR / "whitelist.yaml"
 
 
 def whitelist_parse_until(valid_until: str) -> tuple:
-    """解析 valid_until → (ok, epoch_or_None)。
+    """Parse valid_until -> (ok, epoch_or_None).
 
-    - 空字符串 = **永久** → (True, None)
-    - 合法 `YYYY-MM-DDTHH:MM:SS` → (True, epoch)
-    - 非法格式 → (False, None) —— 调用方按「已过期」处理 (fail-closed,
-      不能因一个写坏的时间戳让白名单永久抑制告警, v0.6.5.1 修复 P2)
+    - Empty string = **permanent** -> (True, None)
+    - Valid `YYYY-MM-DDTHH:MM:SS` -> (True, epoch)
+    - Invalid format -> (False, None) — caller treats as "expired" (fail-closed,
+      so a malformed timestamp cannot permanently suppress alerts, v0.6.5.1 fix P2)
     """
     import time as _t
     s = (valid_until or '').strip()
@@ -825,7 +825,7 @@ def whitelist_add(kind: str, match: str, valid_until: str, note: str,
                   user: str = "") -> tuple:
     """Add a temporary white-list entry (suppress alerts for match until valid_until).
 
-    kind: 'comm' | 'container'. valid_until: ISO datetime (到期自动失效).
+    kind: 'comm' | 'container'. valid_until: ISO datetime (auto-expires when due).
     Audits to rules_audit.log (same trail as rule add/remove).
     Returns (ok, err_or_id).
     """
@@ -833,17 +833,17 @@ def whitelist_add(kind: str, match: str, valid_until: str, note: str,
         import time as _t
         import uuid as _u
         if kind not in ('comm', 'container'):
-            return False, "kind 必须是 comm/container"
+            return False, "kind must be comm or container"
         if not match:
-            return False, "match 不能为空"
+            return False, "match cannot be empty"
         ok_fmt, _ = whitelist_parse_until(valid_until)
         if not ok_fmt:
-            return False, ("valid_until 格式非法"
-                           "（需 YYYY-MM-DDTHH:MM:SS，或留空表示永久）")
+            return False, ("Invalid valid_until format "
+                           "(requires YYYY-MM-DDTHH:MM:SS, or leave empty for permanent)")
         items = _wl_load()
         now = _t.time()
-        # 同 match 仅在**仍有效**时幂等；已过期则续期（覆盖时效/理由）。
-        # 否则过期条目会永久挡住重新加白（v0.6.5.1 修复 P1）。
+        # Same match is idempotent only while **still active**; if expired, renew (overwrite TTL/note).
+        # Otherwise an expired entry would permanently block re-whitelisting (v0.6.5.1 fix P1).
         for it in items:
             if it.get('kind') == kind and it.get('match') == match:
                 ok_e, exp = whitelist_parse_until(it.get('valid_until', ''))
@@ -872,13 +872,13 @@ def whitelist_add(kind: str, match: str, valid_until: str, note: str,
                        item, user)
         return True, item['id']
     except Exception as e:
-        return False, f"白名单写入失败: {e}"
+        return False, f"Failed to write whitelist: {e}"
 
 
 def whitelist_list(active_only: bool = True) -> list:
     """List white-list entries; active_only drops expired ones.
 
-    非法 valid_until 视为**已过期**（fail-closed, v0.6.5.1 修复 P2）。
+    Invalid valid_until is treated as **expired** (fail-closed, v0.6.5.1 fix P2).
     """
     import time as _t
     now = _t.time()
@@ -897,7 +897,7 @@ def whitelist_remove(wid: str, user: str = "") -> tuple:
     items = _wl_load()
     target = next((i for i in items if i.get('id') == wid), None)
     if target is None:
-        return False, "白名单条目不存在"
+        return False, "Whitelist entry does not exist"
     items = [i for i in items if i.get('id') != wid]
     _wl_save(items)
     log_rule_audit("remove_whitelist",
@@ -907,8 +907,8 @@ def whitelist_remove(wid: str, user: str = "") -> tuple:
 
 
 def whitelist_active_until(kind: str, match: str) -> str:
-    """查询某 matcher 当前是否在有效白名单内 → 返回 valid_until 或 ''.
-    guard 检出层调用: 命中有效条目则该事件抑制告警。"""
+    """Query whether a matcher is currently in an active whitelist -> returns valid_until or ''.
+    Called by guard detection layer: matching an active entry suppresses alerts for that event."""
     now = __import__('time').time()
     for it in whitelist_list(active_only=True):
         if it.get('kind') == kind and it.get('match') == match:

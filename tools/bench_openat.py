@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""bench_openat.py — 性能压测 v2 (v0.4.3 数据可信化)
+"""bench_openat.py — Performance stress test v2 (v0.4.3 verifiable metrics)
 
-注入 openat('/etc/shadow') 敏感路径事件, 统计:
-  1. 丢失率: 注入 N vs behaviors.log 匹配事件数 (逐事件配对)
-  2. 延迟:   逐事件配对 — 落盘时间戳 - 对应注入时间 (修正 1.67s 度量假象)
-  3. CPU:    /proc/<pid>/stat utime+stime 差分 (guard 本体 PID!)
+Injects openat('/etc/shadow') sensitive-path events and measures:
+  1. Loss rate: injected N vs matched events in behaviors.log (per-event pairing)
+  2. Latency:   per-event pairing — disk flush timestamp - injection time (fixes 1.67s measurement artifact)
+  3. CPU:       /proc/<pid>/stat utime+stime delta (guard main PID!)
 
-阶梯模式: --ladder 1K→3K→5K→8K→10K, 每档先落盘 JSON 再升下一档
-  (即使下一档崩溃, 已测档位数据保住)
+Ladder mode: --ladder 1K->3K->5K->8K->10K, flushing JSON after each tier
+  (so even if the next tier crashes, completed tier data is preserved)
 
-资源限定: ulimit -v / -n 限注入进程 (单进程资源耗尽只崩自己, 不碰系统)
+Resource limits: ulimit -v / -n limits the injector process (if it runs out of resources, only the injector crashes, leaving the system intact)
 
-用法 (sudo):
-  sudo python3 tools/bench_openat.py --pid <guard本体PID> --ladder
-  sudo python3 tools/bench_openat.py --pid <guard本体PID> --count 3000 --rate 2000
+Usage (sudo):
+  sudo python3 tools/bench_openat.py --pid <guard_main_PID> --ladder
+  sudo python3 tools/bench_openat.py --pid <guard_main_PID> --count 3000 --rate 2000
 """
 import argparse
 import json
@@ -26,10 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _resolve_behaviors_log():
-    """v0.4.4 起 behavior logger 写入 logs/ 并对历史文件按天轮转.
+    """Since v0.4.4, behavior logger writes to logs/ and rotates historical files daily.
 
-    兼容新旧两种布局, 优先新路径 (logs/behaviors.log),
-    旧路径 (ROOT/behaviors.log) 仅作 v0.4.4 之前的回退.
+    Supports both new and legacy layouts, preferring the new path (logs/behaviors.log);
+    the legacy path (ROOT/behaviors.log) is only a fallback for pre-v0.4.4.
     """
     candidates = [ROOT / "logs" / "behaviors.log", ROOT / "behaviors.log"]
     for path in candidates:
@@ -70,7 +70,7 @@ def sample_cpu(pid, duration, interval=0.5):
 
 
 def parse_behaviors():
-    """解析 behaviors.log → [(ts_ms, comm, path)], 按出现顺序"""
+    """Parse behaviors.log -> [(ts_ms, comm, path)], in order of appearance"""
     events = []
     if not BEHAVIORS_LOG.exists():
         return events
@@ -111,7 +111,7 @@ def percentile(values, p):
 
 
 def inject(count, rate):
-    """注入 N 次 openat('/etc/shadow'), 返回 [注入 wall_ms 时间戳] (按序)"""
+    """Inject N openat('/etc/shadow') calls, returning [injection wall_ms timestamps] in order"""
     interval = 1.0 / rate
     inject_wall_ms = []
     for i in range(count):
@@ -130,40 +130,40 @@ def inject(count, rate):
 
 
 def run_bench(count, rate, pid, save_path=None):
-    """跑单档, 返回结果 dict"""
-    # 限资源 (注入进程自己崩不碰系统)
+    """Run a single tier and return the result dict"""
+    # Limit resources (if the injector process crashes, it won't affect the system)
     resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)   # 256MB
     resource.setrlimit(resource.RLIMIT_NOFILE, (2048,) * 2)            # 2048 fd
 
-    # 空闲 CPU 基线 (短, 2s)
+    # Idle CPU baseline (short, 2s)
     idle = sample_cpu(pid, 2)
     idle_cpu = sum(c for _, c in idle) / len(idle) if idle else 0
 
-    # 注入
+    # Inject
     t_inj_start = time.time()
     inject_wall_ms = inject(count, rate)
     t_inj_end = time.time()
 
-    # 排空 (guard 10Hz poll + buffered flush 周期 2s + 消费滞后:
-    # v0.4.4 需 15s 让缓冲与消费全部落盘, 否则批次效应误报丢失)
+    # Drain (guard 10Hz poll + 2s buffered flush period + consumer lag:
+    # v0.4.4 needs 15s for all buffered & consumed events to flush to disk, otherwise batching causes false loss reports)
     time.sleep(15)
 
-    # 分析: 逐事件配对 (behaviors 按序 = 注入按序, 同 comm 同路径)
+    # Analyze: per-event pairing (behaviors order == injection order, same comm & path)
     events = parse_behaviors()
-    # 只取注入窗口内的事件 (窗口: 注入前 0.5s ~ 注入后 15s)
+    # Only take events within the injection window (window: 0.5s before start ~ 15s after end)
     win_start_ms = int((t_inj_start - 0.5) * 1000)
     win_end_ms = int((t_inj_end + 15) * 1000)
     matched = [e for e in events if win_start_ms <= e[0] <= win_end_ms]
 
     lost = max(0, count - len(matched))
 
-    # 逐事件延迟: matched[i] 落盘时间 - inject[i] 注入时间
+    # Per-event latency: matched[i] disk flush time - inject[i] injection time
     delays = []
     for i, (ev_ms, _, _) in enumerate(matched[:count]):
         if i < len(inject_wall_ms):
             delays.append(ev_ms - inject_wall_ms[i])
 
-    # CPU 采样 (注入后)
+    # CPU sampling (post-injection)
     cpu_samples = sample_cpu(pid, 3)
     load_cpu = (sum(c for _, c in cpu_samples) / len(cpu_samples)
                 if cpu_samples else 0)
@@ -178,7 +178,7 @@ def run_bench(count, rate, pid, save_path=None):
         'cpu_idle': round(idle_cpu, 2), 'cpu_load': round(load_cpu, 2),
         'cpu_delta': round(load_cpu - idle_cpu, 2),
     }
-    # 即时落盘 (每档先保存, 即使下一档崩溃数据保住)
+    # Immediate disk flush (save each tier first so data is preserved even if the next tier crashes)
     if save_path:
         data = []
         if save_path.exists():
@@ -189,34 +189,34 @@ def run_bench(count, rate, pid, save_path=None):
         data.append(result)
         save_path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
 
-    print(f"  注入 {count} | 匹配 {len(matched)} | 丢失 {lost} "
-          f"({result['loss_rate']}%) | 延迟 p50={result['delay_p50_ms']}ms "
+    print(f"  Injected {count} | Matched {len(matched)} | Lost {lost} "
+          f"({result['loss_rate']}%) | Latency p50={result['delay_p50_ms']}ms "
           f"p95={result['delay_p95_ms']}ms max={result['delay_max_ms']}ms | "
-          f"CPU 增量 {result['cpu_delta']}%")
+          f"CPU delta {result['cpu_delta']}%")
     return result
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--pid', type=int, required=True, help='guard 本体 PID')
+    ap.add_argument('--pid', type=int, required=True, help='guard main PID')
     ap.add_argument('--count', type=int, default=3000)
     ap.add_argument('--rate', type=int, default=2000)
     ap.add_argument('--ladder', action='store_true',
-                    help='阶梯模式: 1K→3K→5K→8K→10K, 每档落盘')
+                    help='Ladder mode: 1K->3K->5K->8K->10K, flushing each tier to disk')
     args = ap.parse_args()
 
     if args.ladder:
-        print(f"=== 阶梯压测 ({LADDER}) pid={args.pid} ===")
+        print(f"=== Ladder stress test ({LADDER}) pid={args.pid} ===")
         results = []
         for count in LADDER:
-            rate = max(2000, count // 2)   # 每档 2s 内注入完
-            print(f"[档] count={count} rate={rate}/s ...")
+            rate = max(2000, count // 2)   # Finish injecting each tier within 2s
+            print(f"[Tier] count={count} rate={rate}/s ...")
             r = run_bench(count, rate, args.pid, save_path=RESULTS_PATH)
             results.append(r)
             if r['loss_rate'] > 0:
-                print(f"  ⚠️ 丢包阈值: {count} 档开始丢 ({r['loss_rate']}%)")
+                print(f"  ⚠️ Loss threshold: started dropping at tier {count} ({r['loss_rate']}%)")
                 break
-        print(f"\n✅ 阶梯完成, 结果已落盘: {RESULTS_PATH}")
+        print(f"\n✅ Ladder complete, results saved to: {RESULTS_PATH}")
     else:
         print(f"=== bench: count={args.count} rate={args.rate}/s pid={args.pid} ===")
         run_bench(args.count, args.rate, args.pid)

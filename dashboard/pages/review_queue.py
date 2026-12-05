@@ -1,4 +1,4 @@
-"""⏳ 待人工判决队列 — 容器级判决 + 证据视图 (v0.3.7)"""
+"""⏳ Human Review Queue — Container-level verdict + evidence view (v0.3.7)"""
 
 import sys
 from pathlib import Path
@@ -11,27 +11,27 @@ from common import (load_events, load_decisions, load_ai_results,
 
 
 def run():
-    st.title("⏳ 待人工判决队列")
-    st.caption("判决粒度 = **容器**（处置动作作用于容器）。"
-               "确认处置 = 认定真实攻击 → kill/拉黑该容器（其全部事件联动标记）；"
-               "驳回 = 认定误报/无害 → 解除隔离。"
-               "AI 判定仅供参考，最终裁决权在人工。")
+    st.title("⏳ Human Review Queue")
+    st.caption("Decision granularity = **container** (response actions apply to the container). "
+               "Confirm = true attack → kill/blocklist container (all its events marked); "
+               "Dismiss = false positive / benign → lift isolation. "
+               "AI verdicts are advisory; humans hold final authority.")
 
     events = load_events()
     decisions = load_decisions()
     ai_results = load_ai_results()
 
     if events.empty:
-        st.info("暂无事件数据 — guard 检测到攻击后自动出现")
+        st.info("No events yet — alerts will appear here once guard detects attacks")
         return
 
-    # AI 异步结果映射（v0.3.2）
+    # AI async result mapping (v0.3.2)
     ai_map = {}
     if not ai_results.empty and 'event_ts' in ai_results.columns:
         for _, ar in ai_results.iterrows():
             ai_map[str(ar['event_ts'])] = ar
 
-    # 已判决的容器
+    # Already-decided containers
     decided_containers = set()
     if not decisions.empty and 'container_id' in decisions.columns:
         decided_containers = set(decisions['container_id'].astype(str))
@@ -40,7 +40,7 @@ def run():
         if 'state' in events.columns else events.iloc[0:0]
 
     if pending.empty:
-        st.success("✅ 队列为空 — 当前没有需要人工判决的事件")
+        st.success("✅ Queue is empty — no events awaiting human review")
         return
 
     for cid, group in pending.groupby('container_id'):
@@ -48,22 +48,22 @@ def run():
             continue
 
         with st.container(border=True):
-            # 容器头部 + 画像摘要
+            # Container header + profile summary
             profile = get_container_profile(cid)
             if profile:
-                priv = "✅ 特权" if profile['privileged'] else "普通"
-                st.markdown(f"**📦 容器 `{cid}`** — "
+                priv = "✅ Privileged" if profile['privileged'] else "Normal"
+                st.markdown(f"**📦 Container `{cid}`** — "
                             f"`{profile['name']}` · "
-                            f"镜像 `{profile['image']}` · "
+                            f"Image `{profile['image']}` · "
                             f"{profile['status']} · {priv}")
             else:
-                st.markdown(f"**📦 容器 `{cid}`** — ⚠️ 已删除")
+                st.markdown(f"**📦 Container `{cid}`** — ⚠️ Removed")
 
             n_pending = len(group)
-            st.caption(f"该容器 {n_pending} 条待判决事件 — "
-                       f"处置作用于整个容器，事件联动标记")
+            st.caption(f"{n_pending} pending events for this container — "
+                       f"action applies to the whole container")
 
-            # 该容器的全部待判决事件
+            # All pending events for this container
             for _, ev in group.sort_values('timestamp').iterrows():
                 sev = ev.get('severity', 'INFO')
                 sev_color = {"CRITICAL": "🔴", "HIGH": "🟠",
@@ -72,34 +72,34 @@ def run():
                     f"- {sev_color} `{str(ev['timestamp'])[11:19]}` "
                     f"**{ev.get('rule', '?')}** · "
                     f"{ev.get('event_type', '?')} · "
-                    f"矩阵置信度 {ev.get('tier2_confidence', '?')}%")
+                    f"Matrix Confidence {ev.get('tier2_confidence', '?')}%")
                 ai_row = ai_map.get(str(ev['timestamp']))
                 if ai_row is not None:
-                    vstr = ("✅ 攻击" if ai_row['ai_verdict']
-                            == "true_positive" else "⚠️ 误报")
+                    vstr = ("✅ Attack" if ai_row['ai_verdict']
+                            == "true_positive" else "⚠️ False Positive")
                     st.markdown(f"  🤖 AI: {vstr} "
                                 f"({ai_row['ai_confidence']}%) — "
                                 f"{ai_row.get('ai_report', '')[:80]}")
                 else:
                     conf2 = ev.get('tier2_confidence')
                     if ev.get('action') == 'block_image':
-                        st.markdown("  🚫 镜像已拉黑 — 无需 AI 研判")
+                        st.markdown("  🚫 Image blocklisted — AI review skipped")
                     elif conf2 and conf2 >= 85:
-                        st.markdown("  🔴 矩阵高置信度 — 未触发 AI 研判")
+                        st.markdown("  🔴 High matrix confidence — AI review not triggered")
                     else:
-                        st.markdown("  ⏳ AI 研判中…（异步回填）")
+                        st.markdown("  ⏳ AI analyzing… (async backfill)")
                 if ev.get('escalation'):
-                    st.markdown(f"  ⏫ 升级: {ev['escalation']}")
+                    st.markdown(f"  ⏫ Escalation: {ev['escalation']}")
 
-            # 证据视图
-            with st.expander(f"🔍 判决证据 — 容器 {cid} 行为时间线"):
+            # Evidence view
+            with st.expander(f"🔍 Evidence — Container {cid} Behavior Timeline"):
                 cid_events = events[
                     events['container_id'] == cid].sort_values('timestamp')
                 if cid_events.empty:
-                    st.caption("该容器无其他事件记录")
+                    st.caption("No other event records for this container")
                 else:
-                    st.caption(f"该容器共 {len(cid_events)} 条事件记录 "
-                               f"(攻击链):")
+                    st.caption(f"{len(cid_events)} total events for this container "
+                               f"(attack chain):")
                     for _, ce in cid_events.iterrows():
                         sev_c = {"CRITICAL": "🔴", "HIGH": "🟠",
                                  "MEDIUM": "🟡"}.get(
@@ -108,30 +108,30 @@ def run():
                             f"- `{str(ce['timestamp'])[11:19]}` "
                             f"{sev_c} **{ce.get('rule', '?')}** · "
                             f"{ce.get('event_type', '?')} · "
-                            f"置信度 {ce.get('tier2_confidence', '?')}%"
+                            f"Confidence {ce.get('tier2_confidence', '?')}%"
                             f" · {ce.get('state', '?')}")
 
-            # 判决按钮
+            # Decision buttons
             b1, b2 = st.columns(2)
             with b1:
-                if st.button("✅ 确认处置（kill/拉黑容器）",
+                if st.button("✅ Confirm Action (kill/blocklist container)",
                              key=f"confirm_{cid}",
                              use_container_width=True,
-                             help="认定真实攻击 → 执行不可逆处置，"
-                                  "该容器全部事件联动标记"):
+                             help="Confirm true attack → execute irreversible action; "
+                                  "marks all events for this container"):
                     record_decision(cid, 'confirmed', event_count=n_pending)
-                    st.toast(f"✅ 已确认处置容器 {cid} — "
-                             f"{n_pending} 条事件联动标记")
+                    st.toast(f"✅ Confirmed action for container {cid} — "
+                             f"{n_pending} events marked")
                     st.rerun()
             with b2:
-                if st.button("❌ 驳回（误报，解除隔离）",
+                if st.button("❌ Dismiss (False Positive, Lift Isolation)",
                              key=f"dismiss_{cid}",
                              use_container_width=True,
-                             help="认定误报/无害 → 不处置，"
-                                  "该容器全部事件联动标记"):
+                             help="Mark false positive / benign → no action; "
+                                  "marks all events for this container"):
                     record_decision(cid, 'dismissed', event_count=n_pending)
-                    st.toast(f"❌ 已驳回容器 {cid} — "
-                             f"{n_pending} 条事件联动标记")
+                    st.toast(f"❌ Dismissed container {cid} — "
+                             f"{n_pending} events marked")
                     st.rerun()
 
 

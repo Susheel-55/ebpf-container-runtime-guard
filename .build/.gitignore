@@ -1,2 +1,2 @@
-# 发布产物（*.o）提交入库；vmlinux.h 为编译期文件，不入库
+# Release artifacts (*.o) are committed to the repo; vmlinux.h is a compile-time file and is not committed
 vmlinux.h

@@ -1,4 +1,4 @@
-# v0.6.1: 镜像构建排除清单（收窄上下文 + 不打包源码树杂物）
+# v0.6.1: Docker build exclusion list (narrows build context + excludes source tree clutter)
 
 .git
 .gitignore
@@ -33,13 +33,13 @@ run.sh
 setup.sh
 .build/vmlinux.h
 
-# v0.6.3 (ADR-050 教训): 运行时凭据/状态文件绝不入镜像 —
-#   - config/users.yaml: 烘焙会 1) 吞掉首次启动的初始密码打印
-#     (验收锚点依赖的输入), 2) 把宿主时代凭据哈希分发给所有拉镜像的人
-#     (安全红线, 决策 #42 延伸); CI 干净克隆无此文件, 本地构建含之 —
-#     此差异正是 v0.6.3 冒烟时「无初始密码」的根因
-#   - ai_config.yaml / ai_profiles.yaml: 运行时快照 (AI key 万一含真实
-#     密钥就是镜像级泄漏), 镜像内只保留 .example 种子
+# v0.6.3 (ADR-050 lesson learned): runtime credentials/state files must never enter the image —
+#   - config/users.yaml: baking it in would 1) suppress the initial password printout on first startup
+#     (required by acceptance tests), and 2) distribute host-era credential hashes to everyone pulling the image
+#     (security red line, ADR #42 extension); clean CI clones lack this file while local builds have it —
+#     this discrepancy was the root cause of the missing initial password during v0.6.3 smoke testing
+#   - ai_config.yaml / ai_profiles.yaml: runtime snapshots (if an AI key contains a real secret,
+#     that's an image-level leak); keep only .example seeds inside the image
 config/users.yaml
 config/tokens.yaml
 config/ai_config.yaml

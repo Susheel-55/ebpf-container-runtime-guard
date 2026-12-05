@@ -1,10 +1,5 @@
 # eBPF Container Guard
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.6-green.svg)](CHANGELOG.md)
-[![eBPF](https://img.shields.io/badge/eBPF-tracepoint-orange.svg)](https://ebpf.io/)
-[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
-
 > ⚠️ **Development Preview**: This project is in active **preview development** (0.x).
 > It may introduce **breaking / incompatible changes** at any point.
 > GitHub **releases are for tracking changes only** — they do not imply a stable
@@ -13,8 +8,6 @@
 
 > 🛡️ AI-enhanced container escape detection system based on eBPF  
 > Real-time Detection · Intelligent Analysis · Auto Response · Cloud-Native Ready
-
-[**中文版 / Chinese Version**](README_CN.md)
 
 ---
 
@@ -46,9 +39,9 @@
 ### Option 1: One-Click Run (recommended)
 
 ```bash
-git clone https://github.com/chenjx12/ebpf-container-guard.git
+git clone https://github.com/susheel-55/ebpf-container-runtime-guard.git
 cd ebpf-container-guard
-./setup.sh                  # 环境初始化（幂等，新机器用）
+./setup.sh                  # Initialize the environment (idempotent; intended for new machines)
 ./run.sh                    # guard (background) + dashboard (foreground)
 ```
 
@@ -71,7 +64,7 @@ docker run -d --name guard \
 # 3) Open the dashboard at http://localhost:8000 — initial passwords are
 #    printed to the container logs on first start (admin/test, forced
 #    password change on first login):
-docker logs guard 2>&1 | head -20    # look for the "初始账号已创建" line
+docker logs guard 2>&1 | head -20    # look for the "初始账号已创建" line (Chinese: initial account created)
 ```
 
 > **Supply-chain evidence (v0.6.2/0.6.3, ADR-049)**: every release ships three downloadable
@@ -164,17 +157,17 @@ docker exec test_esc bash -c "mkdir -p /tmp/host_proc && mount -t proc proc /tmp
 **Verified output (kernel 6.8, 2026-08-08):**
 
 ```
-🚨 安全告警 - CRITICAL 级别
+🚨 SECURITY ALERT - CRITICAL SEVERITY
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-规则: procfs_mount_escape
-描述: 检测容器内挂载宿主机procfs文件系统
-容器: 2287bfc722b9
-进程: 27874 (mount)
-文件系统: proc -> 目标: /tmp/host_proc
+Rule: procfs_mount_escape
+Description: Detects host procfs filesystem mounts from within a container
+Container: 2287bfc722b9
+Process: 27874 (mount)
+Filesystem: proc -> Target: /tmp/host_proc
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-🛡️  [RESPONSE] 触发自动防御: CRITICAL → pause_container
-✅ Container 2287bfc722b9 PAUSED - 已冻结,等待人工取证
+🛡️  [RESPONSE] Automatic defense triggered: CRITICAL → pause_container
+✅ Container 2287bfc722b9 PAUSED - Frozen and awaiting manual forensic investigation
 ```
 
 ### Scenario 2: Ptrace Injection (HIGH Alert + Network Isolation)
@@ -191,16 +184,16 @@ docker exec test strace -p 1
 **Verified output (kernel 6.8, 2026-08-08):**
 
 ```
-🚨 安全告警 - HIGH 级别
+🚨 SECURITY ALERT - HIGH SEVERITY
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-规则: ptrace_host_init
-描述: 检测容器内尝试ptrace宿主机1号进程(systemd/init)
-容器: 504a01109cca
-进程: 27901 (strace)
-Ptrace请求: PTRACE_SECCOMP_GET_METADATA -> 目标PID: 1
+Rule: ptrace_host_init
+Description: Detects attempts to ptrace host process ID 1 (systemd/init) from within a container
+Container: 504a01109cca
+Process: 27901 (strace)
+Ptrace Request: PTRACE_SECCOMP_GET_METADATA -> Target PID: 1
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-🛡️  [RESPONSE] 触发自动防御: HIGH → isolate_network
+🛡️  [RESPONSE] Automatic defense triggered: HIGH → isolate_network
 ```
 
 > 💡 Modern `strace` uses 6+ different ptrace request codes (not just `PTRACE_ATTACH`). Our detection matches **behavior direction (target_pid=1)** rather than specific parameters, making it resilient to parameter-level evasion.
@@ -222,35 +215,35 @@ docker run -d --privileged --name test ubuntu:22.04 sleep 300
 **Verified output (DeepSeek API, 2026-08-09):**
 
 ```
-🚨 安全告警 - HIGH
-规则: sensitive_file_access
-攻击向量: sensitive_file_access
-━━━ 行为矩阵分析 ━━━
-关联CVE: CVE-2019-5736
-置信度: 75% 🟡 AI研判
+🚨 SECURITY ALERT - HIGH
+Rule: sensitive_file_access
+Attack Vector: sensitive_file_access
+━━━ BEHAVIOR MATRIX ANALYSIS ━━━
+Related CVE: CVE-2019-5736
+Confidence: 75% 🟡 AI REVIEW
 
-🤖 AI 研判报告:
-   判定: ⚠️ 误报
-   置信度: 30%
-   分析: 该警报检测到容器内进程读取了/etc/passwd文件，但该文件是系统常规文件，
-         许多合法应用都会读取它。进程名为runc:[2:INIT]，是容器初始化过程中的
-         正常操作，且没有其他恶意行为。这更可能是误报，建议仅记录日志并观察。
-   建议: log_only
-```
+🤖 AI ANALYSIS REPORT:
+   Verdict: ⚠️ FALSE POSITIVE
+   Confidence: 30%
+   Analysis: The alert detected a process inside the container reading the /etc/passwd file,
+             but this is a standard system file that many legitimate applications access.
+             The process name is runc:[2:INIT], part of normal container initialization,
+             with no other malicious activity detected. This is more likely a false positive.
+   Recommendation: log_only
 
 The AI correctly identified this as a false positive — the rule engine matched the pattern, but the AI understood the context (`runc` init is expected to read `/etc/passwd`). This is the key value of the 3-tier model: **deterministic rules catch everything, AI separates real attacks from noise**.
 
 **AI also catches what rules miss:**
 ```
-🚨 安全告警 - HIGH
-规则: reverse_shell
-🤖 AI 研判报告:
-   判定: ✅ 攻击
-   置信度: 85%
-   分析: 该容器内bash进程向非标端口30255发起连接，符合反向Shell典型特征。
-         且此前已有敏感文件访问行为，攻击意图明显。建议立即终止容器并隔离网络。
-   建议: kill_container
-```
+🚨 SECURITY ALERT - HIGH
+Rule: reverse_shell
+🤖 AI ANALYSIS REPORT:
+   Verdict: ✅ MALICIOUS ACTIVITY DETECTED
+   Confidence: 85%
+   Analysis: A bash process inside the container initiated a connection to non-standard port 30255,
+             matching typical reverse-shell behavior. Previous sensitive-file access was also detected,
+             indicating malicious intent. Immediately terminate the container and isolate its network.
+   Recommendation: kill_container
 
 ---
 
@@ -311,7 +304,7 @@ ebpf-container-guard/
 ├── requirements.txt                 # Python dependencies
 ├── LICENSE                          # Apache-2.0 License
 ├── README.md                        # This file (English)
-├── README_CN.md                     # Chinese version / 中文版
+├── README_CN.md                     # Chinese version
 ├── CHANGELOG.md                     # Version changelog
 ├── CONTRIBUTING.md                  # Contribution guide
 ├── Makefile                         # Build/deploy automation
@@ -501,45 +494,6 @@ The analyzer is **OpenAI-compatible**: swap `base_url` to use OpenAI, or any sel
 
 ---
 
-## 🔄 Version History
-
-| Version | Features | Status |
-|---------|----------|--------|
-| v0.1 | MVP: Basic detection + Docker response | ✅ Released |
-| v0.2 | 3-tier detection + graded automation (netblock, escalation) | ✅ Released |
-| v0.3 | Dashboard + human-in-the-loop (multi-page, RBAC, XDP+iptables blocking, async AI, behavior logger) | ✅ Released |
-| v0.4 | Rule engine rewrite (Falco-style condition trees) + BCC→libbpf CO-RE migration (hand-rolled ctypes loader) | ✅ Released |
-|       | ↳ v0.4.3 — production prep (systemd + perf) | ✅ Released |
-|       | ↳ v0.4.4 — behavior log IO (buffered + rotation) | ✅ Released |
-| v0.5 | Single-instance lock (deployment-mode exclusion) → K8s DaemonSet native | ✅ Released |
-|       | ↳ v0.5.0 — single-instance lock | ✅ Released |
-|       | ↳ v0.5.1 — K8s container discovery + identity | ✅ Released |
-|       | ↳ v0.5.2 — K8s responder (response loop) | ✅ Released |
-|       | ↳ v0.5.3 — DaemonSet deployment (guard containerized on k3s) | ✅ Released |
-|       | ↳ v0.5.4 — Network blocking (nsenter real isolation + adapt blueprint) | ⏹ Archived |
-|       | ↳ v0.5.5 — K8s E2E scripting | ⏹ Archived |
-|       | ↳ v0.5.6 — Panel migration (Streamlit→FastAPI+Vue3) | ⏹ Archived |
-|       | ↳ v0.5.7 — Asset mgmt + topology + AI multi-config | ⏹ Archived |
-|       | ↳ v0.5.8 — Attack chain analysis page | ⏹ Archived |
-| v0.6 | NetworkPolicy isolation (CNI auto-detect) + Apache-2.0 license | ✅ Released |
-|      | ↳ v0.6.0 — NetworkPolicy + Apache-2.0 migration | ✅ Released |
-|      | ↳ v0.6.1 — GHCR all-in-one image + CI supply chain (ADR-048) | ✅ Released |
-|      | ↳ v0.6.2 — supply-chain evidence chain: dependency-layer scan + image/git tag policy (ADR-049) | ✅ Released |
-|      | ↳ v0.6.2.1 — hotfix: dashboard blank screen (app.js syntax corruption; render-level check discipline) | ✅ Released |
-|      | ↳ v0.6.3 — asset inference + state persistence: AssetClassifier/AssetStore state machine (PENDING_REVIEW→CONFIRMED/OVERRIDDEN), 3-segment audit trail, /api/assets docker list + confirm/override/audit; ride-alongs: netblock snapshot+idempotent replay, Dockerfile iptables fix, netpol orphan sweep, host events log-only, entrypoint -u fix (ADR-050) | ✅ Released |
-|      | ↳ v0.6.4 — frontend asset-confirmation loop: unified asset list (k8s pod + docker container, ADR-051), revert (admin, anti-misoperation), audit grouped by event_id, multi-select filters + apply button, asset grade renamed to business criticality (核心/重要/一般/边缘), render-level check gate `make panel-check` | ✅ Released |
-|      | ↳ v0.6.5 — rule management + whitelist: edit/delete rules via API (PUT/DELETE /api/rules/{name}), whitelist sub-section in rules page (temporary suppression, kind=comm|container, valid_until auto-expiry, idempotent, unified rules_audit.log), AI-baseline-learnable dismissed/ignored semantics; in-tag fix: append_rule_to_yaml full rewrite (server + dashboard share rules.yaml) | ✅ Released |
-|      | ↳ v0.6.5.1 — hotfix: whitelist renewal after expiry (same id, idempotent only while active) + malformed valid_until fail-closed (API 400 / stale bad value treated as expired); +7 unit regressions + HTTP e2e `tests/integration/rules_whitelist_e2e.py` | ✅ Released |
-|      | ↳ v0.6.5.2 — runtime coexistence + filter: `/api/assets` returns k8s pods and docker containers together (new `runtimes`, two independent paths so one failure cannot block the other), assets page gains a multi-select runtime filter (both shown by default, applied to topology and list) (ADR-053) | ✅ Released |
-|      | ↳ v0.6.6 — verifiable behavior log: format v2 hash chain (seq/prev/hash, continuous across files and restarts), `tools/verify_chain.py` verifier, hash/hmac modes, configurable retention (7/90 days); fixes same-day rotation overwrite and cleanup-regex mismatch; flush 0.5s→0.1s + hand-built JSON template lifts stable throughput 4000→**10000 ev/s** (ADR-054) | ✅ Done |
-|      | ↳ v0.6.7 ~ v0.6.8 — log view UX / six-layer audit (bp_v06x: weekly releases) | 📋 In progress |
-| v0.7 | Next batch: Guard Agent (ex-blueprint v0.8 scope, thesis core dev period) | 📋 Planned |
-| v1.0 | First stable release (post-preview) | 📋 Planned |
-
-See [CHANGELOG.md](CHANGELOG.md) for detailed changes.
-
----
-
 ## 🏗️ Architecture Decisions (ADRs)
 
 This project records key architecture decisions as **ADRs (Architecture Decision Records)** —
@@ -580,8 +534,8 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ```bash
 # Clone repository
-git clone https://github.com/chenjx12/ebpf-container-guard.git
-cd ebpf-container-guard
+git clone https://github.com/susheel-55/ebpf-container-runtime-guard.git
+cd ebpf-container-runtimee-guard
 
 # Install dependencies
 pip install -r requirements.txt
@@ -600,28 +554,3 @@ sudo python3 main.py --verbose
 - **Performance**: Monitor CPU/memory overhead (typically < 2%)
 
 ---
-
-## License
-
-Licensed under the Apache License, Version 2.0.
-
-> **License History**: Versions ≤ v0.5.x are MIT Licensed.
-> Versions ≥ v0.6.0 are Apache-2.0 Licensed.
-> See the [LICENSE](LICENSE) file for details.
-
----
-
-## 👤 Maintainer
-
-[@chenjx12](https://github.com/chenjx12)
-
----
-
-## 📚 Learning Resources
-
-If you want to learn eBPF from scratch, check out my learning notes:
-- [eBPF Learning Notes](https://github.com/Chenjx12/ebpf-learning-notes) — Companion tutorial: 19 code examples + 4-part learning path from Hello World to K8s deployment (Chinese)
-
----
-
-**Last Updated**: 2026-08-26

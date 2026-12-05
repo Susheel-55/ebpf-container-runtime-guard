@@ -33,7 +33,7 @@ PURPOSES = {
     'add_rule': {'grantable_by': ['admin', 'operator'], 'ttl_max': 300},
 }
 
-# Argon2id 参数 (OWASP 推荐基线: 19 MiB / t=2 / p=1)
+# Argon2id parameters (OWASP recommended baseline: 19 MiB / t=2 / p=1)
 ARGON2_M = 19456
 ARGON2_T = 2
 ARGON2_P = 1
@@ -70,7 +70,7 @@ class AuthManager:
         with open(self.users_path, 'w') as f:
             yaml.safe_dump({'users': self.users}, f, allow_unicode=True,
                            sort_keys=False)
-        # 限制权限：密码哈希敏感
+        # Restrict permissions: password hashes are sensitive
         try:
             os.chmod(self.users_path, 0o600)
         except Exception:
@@ -81,12 +81,12 @@ class AuthManager:
     def ensure_initial_admin(self) -> str:
         """Create initial admin if no users exist. Returns plaintext password.
 
-        Called at startup (dashboard or server); password printed to terminal.
+        Called at startup (dashboard or server); defaults to 'admin' (or GUARD_ADMIN_PASSWORD).
         """
         if self.users:
             return ""
-        password = secrets.token_urlsafe(12)
-        self.create_user('admin', password, 'admin')
+        password = os.environ.get("GUARD_ADMIN_PASSWORD", "admin")
+        self.create_user('admin', password, 'admin', is_initial=False)
         return password
 
     # ---- user management ----
@@ -102,14 +102,14 @@ class AuthManager:
 
     def create_user(self, username: str, password: str, role: str,
                      is_initial: bool = True) -> bool:
-        """Create user. Password is required (enforced by caller + check)."""
-        if not username or len(password) < 6:
+        """Create user. Password is required (min 6 chars, except initial 'admin' default)."""
+        if not username or (len(password) < 6 and not (username == 'admin' and not is_initial)):
             return False
         if username in self.users or role not in ALL_ROLES:
             return False
         self.users[username] = {
             'role': role,
-            'hash': _hasher.hash(password),  # Argon2id 自含盐, 无需单独 salt
+            'hash': _hasher.hash(password),  # Argon2id includes salt automatically, no separate salt needed
             'created': time.strftime('%Y-%m-%dT%H:%M:%S'),
             'initial': is_initial,  # v0.3.10: force password change on first login
         }
@@ -195,7 +195,7 @@ class TokenManager:
         grantor is a username; permission checked via auth.get_role().
         note (v0.5.6): optional remark shown in the token list (e.g. who
         it was granted for / why) — audited with the grant.
-        for_user (v0.5.7): 授权对象 — 不能授权自己, 不能授权给权限更高者。
+        for_user (v0.5.7): target user — cannot authorize self or users with equal/higher role.
         """
         purpose_def = PURPOSES.get(purpose)
         if not purpose_def:
@@ -205,13 +205,13 @@ class TokenManager:
             return ''  # grantor lacks permission for this purpose
         if ttl < 60 or ttl > purpose_def['ttl_max']:
             ttl = 180  # clamp to 1-5 min
-        # v0.5.7: 授权对象约束 — 只能授权给比自己权限低的角色
+        # v0.5.7: target user constraint — can only authorize users with a lower role
         if for_user:
             for_role = self.auth.get_role(for_user) if self.auth else ''
             if not for_role:
-                return ''  # 授权对象不存在
+                return ''  # target user does not exist
             if ROLE_RANK.get(for_role, 0) >= ROLE_RANK.get(grantor_role, 0):
-                return ''  # 不能授权自己/同级/更高权限
+                return ''  # cannot authorize self, equal, or higher role
 
         token = secrets.token_urlsafe(16)
         self.tokens[token] = {

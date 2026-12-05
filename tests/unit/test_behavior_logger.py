@@ -1,4 +1,4 @@
-"""BehaviorLogger buffered writer + 轮转单测 (v0.4.4)"""
+"""BehaviorLogger buffered writer + rotation unit tests (v0.4.4)"""
 import glob
 import json
 import os
@@ -59,41 +59,41 @@ class TestRotate:
         monkeypatch.setattr('core.behavior_logger.datetime', FakeDate)
         lg.write(EVENT)   # 8-14
         FakeDate._day = 15
-        lg.write(EVENT)   # 8-15 → 触发轮转
+        lg.write(EVENT)   # 8-15 -> triggers rotation
         lg.flush()
-        # 旧文件改名 behaviors.log.2026-08-14.001（v2 起带序号）
+        # Old file renamed to behaviors.log.2026-08-14.001 (sequenced since v2)
         assert os.path.exists(f"{path}.2026-08-14.001")
-        # 新活跃文件只有 8-15 的事件
+        # New active file only contains 8-15 events
         lines = open(path).readlines()
         assert len(lines) == 1
         assert json.loads(lines[0])['timestamp'].startswith('2026-08-15')
 
     def test_rotate_on_size(self, logger, monkeypatch):
         path, lg = logger
-        # 用极小 max_bytes 触发大小轮转
+        # Use tiny max_bytes to trigger size-based rotation
         lg.max_bytes = 50
-        lg.write(EVENT)   # 触发第一次 write → 文件 > 50B
-        # 第二次 write 应轮转
+        lg.write(EVENT)   # triggers first write -> file > 50B
+        # Second write should rotate
         lg.write(EVENT)
         lg.flush()
         old = glob.glob(f"{path}.*")
         assert len(old) == 1
         assert os.path.basename(old[0]).endswith('.001')
-        assert open(path).readlines()  # 新活跃文件有内容
+        assert open(path).readlines()  # new active file has content
 
     def test_same_day_rotation_does_not_overwrite(self, logger, monkeypatch):
-        """回归缺陷 A：同一天内多次按大小轮转，旧文件不得互相覆盖。"""
+        """Regression bug A: multiple size-based rotations on the same day must not overwrite old files."""
         path, lg = logger
         lg.max_bytes = 50
         for _ in range(6):
             lg.write(EVENT)
         lg.flush()
         old = sorted(os.path.basename(p) for p in glob.glob(f"{path}.*"))
-        assert len(old) >= 2, f"同一天轮转产生了覆盖: {old}"
+        assert len(old) >= 2, f"Same-day rotation caused overwrite: {old}"
         assert old[0].endswith('.001') and old[1].endswith('.002')
 
     def test_cleanup_handles_sequenced_names(self, tmp_path, monkeypatch):
-        """回归缺陷 B：带序号的新文件名也要能被清理。"""
+        """Regression bug B: sequenced filenames must also be cleaned up."""
         from datetime import datetime
 
         class FakeDate(datetime):
@@ -115,8 +115,8 @@ class TestRotate:
 class TestCleanup:
     def test_cleanup_old_files(self, tmp_path, monkeypatch):
         path = str(tmp_path / "behaviors.log")
-        # 冻结"今天"= 2026-08-14，使 7 天保留 cutoff 固定为 08-07
-        # （否则测试随真实日期漂移：超过 08-14 后 08-11 也会被误删）
+        # Freeze "today" = 2026-08-14 so the 7-day retention cutoff is fixed at 08-07
+        # (otherwise test drifts with real date: after 08-14, 08-11 would also be deleted)
         from datetime import datetime
 
         class FakeDate(datetime):
@@ -125,17 +125,17 @@ class TestCleanup:
                 return cls(2026, 8, 14, 10, 0, 0)
 
         monkeypatch.setattr('core.behavior_logger.datetime', FakeDate)
-        # 预置 10 天前旧文件 + 3 天前文件
+        # Pre-populate 10-day-old file + 3-day-old file
         open(f"{path}.2026-08-04", 'w').write('old')
         open(f"{path}.2026-08-11", 'w').write('recent')
         lg = BehaviorLogger(path, enabled=True)  # retain_days=7
-        # 2026-08-14 时, 8-04 早于 8-07 cutoff → 删; 8-11 保留
+        # On 2026-08-14, 8-04 is earlier than 8-07 cutoff -> deleted; 8-11 kept
         assert not os.path.exists(f"{path}.2026-08-04")
         assert os.path.exists(f"{path}.2026-08-11")
 
 
 # ======================================================================
-# v2 哈希链
+# v2 hash chain
 # ======================================================================
 import hashlib
 import hmac as _hmac
@@ -257,7 +257,7 @@ class TestVerifyTool:
         lg.close()
         out = self._run(tmp_path)
         assert out.returncode == 0, out.stdout + out.stderr
-        assert "链完整" in out.stdout
+        assert "chain intact" in out.stdout
 
     def test_tamper_detected(self, tmp_path):
         path = str(tmp_path / "behaviors.log")
@@ -270,7 +270,7 @@ class TestVerifyTool:
         open(path, 'w', encoding='utf-8').write("\n".join(lines) + "\n")
         out = self._run(tmp_path)
         assert out.returncode == 1
-        assert "第 5 行" in out.stdout
+        assert "line 5" in out.stdout
 
     def test_deleted_line_detected(self, tmp_path):
         path = str(tmp_path / "behaviors.log")
@@ -287,7 +287,7 @@ class TestVerifyTool:
 
 
 class TestFastSerializer:
-    """手写序列化必须与 json.dumps 逐字节一致（校验端依赖这一点）。"""
+    """Hand-written serializer must match json.dumps byte-for-byte (verifier depends on this)."""
 
     BASE = {'version': 2, 'seq': 1, 'prev': 'a' * 64,
             'timestamp': '2026-11-14T20:00:00.000', 'event_type': 'openat',
@@ -302,7 +302,7 @@ class TestFastSerializer:
     def test_edge_cases_fall_back(self):
         from core.behavior_logger import _build_body, _json_body
         cases = [
-            dict(self.BASE, comm='中文进程'),
+            dict(self.BASE, comm='\u4e2d\u6587\u8fdb\u7a0b'),
             dict(self.BASE, target_path=''),
             dict(self.BASE, comm='a"b'),
             dict(self.BASE, target_path='c:\\win'),
@@ -321,7 +321,7 @@ class TestFastSerializer:
         import random as _r
         from core.behavior_logger import _build_body, _json_body
         _r.seed(7)
-        alpha = ['a', '/', '-', '中', '😀', '"', '\\', '\n', '\t', '\x01', ' ', '0']
+        alpha = ['a', '/', '-', '\u4e2d', '😀', '"', '\\', '\n', '\t', '\x01', ' ', '0']
         for _ in range(500):
             c = dict(self.BASE)
             c['comm'] = ''.join(_r.choice(alpha) for _ in range(_r.randint(0, 8)))

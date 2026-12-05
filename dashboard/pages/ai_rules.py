@@ -1,4 +1,4 @@
-"""🧠 AI 建议规则 — 未知攻击发现审核 (v0.3.7)"""
+"""🧠 AI Suggested Rules — Unknown attack discovery review (v0.3.7)"""
 
 import sys
 from pathlib import Path
@@ -12,14 +12,14 @@ from common import (load_ai_results, load_decisions, load_rules,
 
 
 def run():
-    st.title("🧠 AI 建议规则")
-    st.caption("AI 在研判中发现未知攻击模式时建议新规则 — "
-               "人工审核后一键入库（规则热加载自动生效）")
+    st.title("🧠 AI Suggested Rules")
+    st.caption("New rules suggested by AI when discovering unknown attack patterns — "
+               "one-click add after human review (takes effect automatically via hot-reload)")
 
     ai_results = load_ai_results()
     decisions = load_decisions()
 
-    # 已处理的建议
+    # Processed suggestions
     processed_suggestions = set()
     if not decisions.empty and 'scope' in decisions.columns:
         processed_suggestions = set(
@@ -33,7 +33,7 @@ def run():
                 suggestions.append(ar)
 
     if not suggestions:
-        st.success("暂无 AI 建议规则 — AI 未发现未知攻击模式")
+        st.success("No AI suggested rules — AI has not discovered any unknown attack patterns")
         return
 
     for ar in suggestions:
@@ -42,35 +42,35 @@ def run():
             continue
         rule = ar['suggested_rule']
         with st.container(border=True):
-            st.markdown(f"**🤖 AI 建议新规则**: "
+            st.markdown(f"**🤖 AI Suggested Rule**: "
                         f"`{rule.get('name', 'unnamed')}`")
-            st.markdown(f"描述: {rule.get('description', '-')} · "
-                        f"严重度: {rule.get('severity', '-')} · "
-                        f"事件类型: `{rule.get('event_type', '?')}`")
+            st.markdown(f"Description: {rule.get('description', '-')} · "
+                        f"Severity: {rule.get('severity', '-')} · "
+                        f"Event Type: `{rule.get('event_type', '?')}`")
             st.code(yaml.dump(rule, allow_unicode=True,
                               sort_keys=False), language="yaml")
-            st.caption(f"来源事件: {key} · 攻击向量: "
+            st.caption(f"Source Event: {key} · Attack Vector: "
                        f"{ar.get('attack_vector', '?')}")
             b1, b2 = st.columns(2)
             with b1:
-                if st.button("✅ 确认入库",
+                if st.button("✅ Approve & Add",
                              key=f"rule_confirm_{key}",
                              use_container_width=True,
-                             help="追加到 rules.yaml，热加载立即生效"):
+                             help="Append to rules.yaml; takes effect immediately via hot-reload"):
                     if append_rule_to_yaml(rule):
                         record_decision(key, 'confirmed',
                                         scope='suggested_rule')
-                        st.toast(f"✅ 规则 {rule.get('name')} 已入库并生效")
+                        st.toast(f"✅ Rule {rule.get('name')} added and active")
                         st.rerun()
                     else:
-                        st.error("规则写入失败")
+                        st.error("Failed to write rule")
             with b2:
-                if st.button("❌ 拒绝",
+                if st.button("❌ Dismiss",
                              key=f"rule_dismiss_{key}",
                              use_container_width=True,
-                             help="拒绝该建议规则"):
+                             help="Dismiss this suggested rule"):
                     record_decision(key, 'dismissed', scope='suggested_rule')
-                    st.toast(f"❌ 已拒绝规则 {rule.get('name')}")
+                    st.toast(f"❌ Dismissed rule {rule.get('name')}")
                     st.rerun()
 
 

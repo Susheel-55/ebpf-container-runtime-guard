@@ -1,7 +1,7 @@
-"""API 认证 + RBAC 单测 (v0.5.6 FastAPI 面板迁移).
+"""API authentication + RBAC unit tests (v0.5.6 FastAPI dashboard migration).
 
-用临时 users.yaml 隔离, 不污染真实 config/users.yaml。
-TestClient 覆盖: 登录/401/403/改密/角色矩阵。
+Isolated with temporary users.yaml so real config/users.yaml is not polluted.
+TestClient covers: login / 401 / 403 / password change / role matrix.
 """
 
 import sys
@@ -18,7 +18,7 @@ from server import common
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    """临时 users.yaml + 三个角色测试用户 + 日志路径隔离."""
+    """Temporary users.yaml + three role test users + isolated log paths."""
     users_path = tmp_path / "users.yaml"
     tokens_path = tmp_path / "tokens.yaml"
     audit_path = tmp_path / "auth_audit.log"
@@ -33,7 +33,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(
         common, "TOKENS",
         TokenManager(str(tokens_path), str(audit_path), auth=auth))
-    # 写路径隔离 — 测试判决不进真实 logs/
+    # Write-path isolation -- test decisions do not go into real logs/
     monkeypatch.setattr(common, "DECISIONS_LOG", tmp_path / "decisions.log")
 
     from server.app import app
@@ -80,7 +80,7 @@ class TestAuth:
         r = client.post("/api/auth/change-password", json={
             "old_password": "analystpass", "new_password": "newpass123"})
         assert r.status_code == 200
-        # 新密码可登录
+        # New password can log in
         client.post("/api/auth/logout")
         assert client.post("/api/auth/login", json={
             "username": "analyst", "password": "newpass123"}).status_code == 200
@@ -117,7 +117,7 @@ class TestRBAC:
             "role": "analyst"}).status_code == 403
 
     def test_operator_token_issue_forbidden(self, client):
-        # add_member 签发限 admin
+        # add_member token issuance restricted to admin
         _login(client, "operator", "operatorpass")
         r = client.post("/api/tokens/issue", json={
             "purpose": "add_member", "ttl": 120})

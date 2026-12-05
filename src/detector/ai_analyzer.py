@@ -133,7 +133,7 @@ class AIAnalyzer:
             self.base_url = config.get("base_url", self.base_url).rstrip('/')
             self.enabled = bool(self.api_key)
 
-        # v0.5.6: 环境变量优先 (k8s Secret 注入, key 不进 configmap/git)
+        # v0.5.6: prefer env var (injected via k8s Secret, key stays out of configmap/git)
         if not self.api_key:
             self.api_key = os.environ.get("AI_API_KEY", "")
             self.enabled = bool(self.api_key)
@@ -247,8 +247,8 @@ class AIAnalyzer:
             try:
                 return self._extract_json(content)
             except ValueError:
-                # 模型偶发输出坏 JSON（未转义换行 / 结构截断）：
-                # 用 JSON mode 重试一次，仍失败则交给上层回落
+                # Model occasionally outputs malformed JSON (unescaped newlines / truncated structure):
+                # retry once in JSON mode; if it still fails, let caller fall back
                 retry = json.dumps({
                     "model": self.model,
                     "messages": [
@@ -269,11 +269,11 @@ class AIAnalyzer:
 
     @staticmethod
     def _extract_json(text: str) -> dict:
-        """从模型输出中取出 JSON 对象。
+        """Extract JSON object from model output.
 
-        模型常见两种不合规输出：
-          1. 包在 ```json 代码块里 —— 直接 json.loads 会失败
-          2. 前后夹带说明文字 —— 需要抠出最外层 { ... }
+        Two common non-compliant model output formats:
+          1. Wrapped in ```json code blocks -- direct json.loads fails
+          2. Surrounded by explanatory text -- extract outermost { ... }
         """
         if not text or not text.strip():
             raise ValueError("empty model content")
@@ -386,7 +386,7 @@ class AsyncAIAnalyzer:
             self.analyzer.model = config.get("model", "deepseek-chat")
             base = config.get("base_url", "https://api.deepseek.com/v1")
             self.analyzer.base_url = base.rstrip('/')
-            # v0.5.6: env 兜底 (k8s Secret 注入)
+            # v0.5.6: env fallback (injected via k8s Secret)
             if not self.analyzer.api_key:
                 self.analyzer.api_key = os.environ.get("AI_API_KEY", "")
             self.analyzer.enabled = bool(self.analyzer.api_key)

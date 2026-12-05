@@ -1,33 +1,33 @@
-# ADR-039: 单实例锁——部署形态互斥的基础
+# ADR-039: Single-Instance Lock — Foundation for Mutually Exclusive Deployment Modes
 
-## 状态
+## Status
 Accepted (v0.5.0)
 
-## 背景
-v0.4.3 systemd 部署发布后，发现 systemd 与未来 K8s DaemonSet 是**互斥部署形态**——同时跑会互相打架（XDP 同网卡排他、日志同路径交错、iptables 覆盖、eBPF 事件重复）。且存量有双启动隐患：run.sh 用 pkill（不可靠）、systemd Type=simple 同服务双 start 需验证、手动/systemd 跨方式互撞。
+## Context
+After releasing systemd deployment in v0.4.3, it became clear that systemd and the upcoming K8s DaemonSet are **mutually exclusive deployment modes**—running both simultaneously causes conflicts (exclusive XDP on the same NIC, interleaved writes to the same log path, iptables overwrites, duplicate eBPF events). Moreover, existing startup methods had dual-launch risks: `run.sh` used `pkill` (unreliable), systemd `Type=simple` double-start needed verification, and manual vs. systemd launches could collide.
 
-## 验证过程
-- 第一实例持锁运行，第二实例拒绝（exit 0）
-- **systemd 同服务双 start 是 no-op**（Type=simple 已在 active 不再启动）——systemd 层面自身防同服务双启动
-- **跨方式互斥**：systemd guard 在跑时手动起第二个 → 被拒（单实例锁的核心价值）
-- systemctl stop 后锁释放（flock 语义），可重启
-- 发现：flock 锁文件由 systemd 进程持有时 ps 看不到进程但锁有效（cgroup 隔离）
+## Verification
+- First instance holds the lock and runs; second instance is rejected (exit 0)
+- **systemd double-start on the same service is a no-op** (`Type=simple` does not start another process when already active) — systemd prevents same-service double-start natively
+- **Cross-mode mutual exclusion**: manually starting a second guard while systemd guard is running → rejected (the core value of the single-instance lock)
+- Lock is released after `systemctl stop` (`flock` semantics), allowing restart
+- Finding: when the `flock` lock file is held by a systemd process, `ps` may not show the process in the same view, but the lock remains effective (cgroup isolation)
 
-## 备选方案
-- **方案 A（选中）**：`fcntl.flock` 抢 `/var/run/ebpf-guard.pid`——**不判断部署形态**（任何 guard 在跑就拒绝），run.sh/systemd/DaemonSet 统一互斥
-- 方案 B：启动时检测"是否 systemd 环境"再决定互斥逻辑——复杂且脆弱（判断部署形态本身不可靠）
-- 方案 C：各启动方式各自防（run.sh pkill + systemd 依赖 + K8s 单例）——分散且漏跨方式
+## Alternatives
+- **Option A (Selected)**: `fcntl.flock` on `/var/run/ebpf-guard.pid` — **agnostic to deployment mode** (rejects if any guard is running), unifying mutual exclusion across `run.sh` / systemd / DaemonSet
+- Option B: Detect "whether running under systemd" at startup to decide exclusion logic — complex and fragile (detecting deployment mode itself is unreliable)
+- Option C: Each launch method handles its own guard (`run.sh` `pkill` + systemd dependencies + K8s singleton) — fragmented and misses cross-mode collisions
 
-## 决策
-采用方案 A。抢锁失败打印"另一实例已在运行"并 **exit 0**——不触发 systemd `Restart=on-failure` 死循环（若 exit 非 0，systemd 会反复重启抢锁失败的实例，死循环）。锁随进程退出自动释放。
+## Decision
+Adopted Option A. On lock failure, print "Another instance is already running" and **exit 0**—avoiding a systemd `Restart=on-failure` infinite loop (if it exited non-zero, systemd would repeatedly restart the lock-failing instance in an infinite loop). The lock is automatically released when the process exits.
 
-## 后果
-- ✅ 三种启动方式统一互斥；防 run.sh pkill 不可靠、systemd 双启动、systemd/DaemonSet 跨方式互撞
-- ✅ K8s DaemonSet 部署时是"部署形态互斥"的基础机制（同节点残留 systemd guard 被锁挡住）
-- ❌ 锁文件需 /var/run 可写（root 权限已有）；锁文件残留无害（flock 持锁不依赖文件内容）
-- 📝 螺旋式上升：新功能（部署形态互斥基础）+ 顺手修复存量坑
+## Consequences
+- ✅ Unified mutual exclusion across all three launch methods; prevents unreliable `run.sh` `pkill`, systemd double-start, and systemd/DaemonSet cross-mode collisions
+- ✅ Serves as the foundational mechanism for "mutually exclusive deployment modes" in K8s DaemonSet deployments (residual systemd guard on the same node is blocked by the lock)
+- ❌ Lock file requires `/var/run` to be writable (already satisfied by root privileges); leftover lock file is harmless (`flock` does not depend on file contents)
+- 📝 Spiral progression: new feature (foundation for mutually exclusive deployment modes) + fixing legacy pitfalls along the way
 
-## 关联
-- [ADR-036](036-systemd-deployment.md)：systemd 部署形态（本决策的互斥对象之一）
-- [ADR-033](033-libbpf-core.md)：CO-RE 迁移，XDP attach 机制（双实例冲突点之一）
-- [ADR-014](014-graded-automation.md)：部署可靠性设计的一致性
+## Related
+- [ADR-036](036-systemd-deployment.md): systemd deployment mode (one of the mutually exclusive targets of this decision)
+- [ADR-033](033-libbpf-core.md): CO-RE migration, XDP attach mechanism (one of the dual-instance conflict points)
+- [ADR-014](014-graded-automation.md): Consistency in deployment reliability design

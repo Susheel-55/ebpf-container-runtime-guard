@@ -24,8 +24,8 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 if ! python3 -c "import sys; sys.path.insert(0, 'src'); from core.libbpf import BpfObject" 2>/dev/null &> /dev/null; then
-    echo "❌ libbpf 加载层不可用 (需 libbpf.so.1)"
-    echo "   Install with: 源码编译 libbpf 1.x → /usr/lib64/"
+    echo "❌ libbpf loader layer unavailable (requires libbpf.so.1)"
+    echo "   Install with: build libbpf 1.x from source → /usr/lib64/"
     exit 1
 fi
 

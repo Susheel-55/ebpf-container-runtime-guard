@@ -1,8 +1,8 @@
 #!/bin/bash
-# build_image.sh — 构建场景测试镜像（预置代理参数，网络可用时自动构建）
-# 用法: bash build_image.sh <image_tag>
-#   镜像名决定 Dockerfile: ebpf-test:mount → tests/images/Dockerfile.mount
-#   构建上下文: 项目根目录
+# build_image.sh — Build scenario test image (preset proxy args, auto-builds when network is available)
+# Usage: bash build_image.sh <image_tag>
+#   Image name determines Dockerfile: ebpf-test:mount → tests/images/Dockerfile.mount
+#   Build context: project root
 
 set -e
 TAG="$1"
@@ -10,25 +10,25 @@ SCENARIOS_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCENARIOS_DIR/../../.." && pwd)"
 
 if [ -z "$TAG" ]; then
-    echo "用法: bash build_image.sh <image_tag>"
+    echo "Usage: bash build_image.sh <image_tag>"
     exit 1
 fi
 
 IMAGE_NAME="${TAG##*:}"
 DOCKERFILE="$PROJECT_ROOT/tests/images/Dockerfile.${IMAGE_NAME}"
 
-echo "--- 构建 $TAG ---"
+echo "--- Building $TAG ---"
 echo "  Dockerfile: $DOCKERFILE"
 echo "  Context:    $PROJECT_ROOT"
 
-# 镜像已存在则跳过
+# Skip if image already exists
 if docker image inspect "$TAG" > /dev/null 2>&1; then
-    echo "  镜像已存在，跳过构建"
+    echo "  Image already exists, skipping build"
     exit 0
 fi
 
-# 构建（使用 host 网络共享宿主机 DNS/代理能力）
-# 代理地址可覆盖: PROXY=http://1.2.3.4:7890 bash build_image.sh <tag>; 无代理置 PROXY=
+# Build (use host network to share host DNS/proxy)
+# Proxy can be overridden: PROXY=http://1.2.3.4:7890 bash build_image.sh <tag>; set PROXY= for no proxy
 PROXY="${PROXY:-http://192.168.65.1:7890}"
 PROXY_ARGS=()
 if [ -n "$PROXY" ]; then
@@ -37,15 +37,15 @@ fi
 if docker build --network host -t "$TAG" \
     "${PROXY_ARGS[@]}" \
     -f "$DOCKERFILE" "$PROJECT_ROOT" > /tmp/build_${IMAGE_NAME}.log 2>&1; then
-    echo "  ✅ 构建成功"
+    echo "  ✅ Build succeeded"
 else
-    echo "  ❌ 构建失败（可能是代理/网络问题）"
+    echo "  ❌ Build failed (possible proxy/network issue)"
     if [ -n "$PROXY" ]; then
-        echo "     检查: 代理是否可达 ($PROXY); 无代理环境请 PROXY= 重试"
+        echo "     Check: is proxy reachable ($PROXY); retry with PROXY= if no proxy"
     else
-        echo "     检查: 网络/DNS (未使用代理)"
+        echo "     Check: network/DNS (no proxy used)"
     fi
-    echo "     日志: /tmp/build_${IMAGE_NAME}.log"
+    echo "     Log: /tmp/build_${IMAGE_NAME}.log"
     sudo cat /tmp/build_${IMAGE_NAME}.log | tail -5
     exit 1
 fi

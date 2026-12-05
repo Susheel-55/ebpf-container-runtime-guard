@@ -24,8 +24,8 @@ class NetBlocker:
 
     def __init__(self, ttl: int = 3600, persist_path=None):
         """ttl: seconds before a block rule auto-expires (default 1h).
-        persist_path (v0.6.3): 阻断规则快照文件 (JSON); block/unblock 同步落盘,
-        replay() 在 guard 启动时重放 iptables FORWARD DROP (重启恢复)。"""
+        persist_path (v0.6.3): block rule snapshot file (JSON); block/unblock sync to disk,
+        replay() replays iptables FORWARD DROP on guard startup (restart recovery)."""
         self.ttl = ttl
         self.blocked: Dict[str, float] = {}  # "ip:port" -> block timestamp
         self._persist_path = Path(persist_path) if persist_path else None
@@ -52,9 +52,9 @@ class NetBlocker:
             return True
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
                 OSError) as e:
-            # OSError(FileNotFoundError): 镜像缺 iptables — v0.6.3 起 Dockerfile
-            # 已安装; 此处兜底: 不炸事件管线, 告警照常落日志 (网络阻断降级为
-            # 仅记录, 见 v0.6.3 已知限制)
+            # OSError(FileNotFoundError): image lacks iptables — Dockerfile installs it since v0.6.3;
+            # fallback here: do not crash event pipeline, alert still logged
+            # (network blocking degrades to log-only, see v0.6.3 known limitations)
             print(f"  [!] NetBlock failed ({rule}): {e}", file=sys.stderr)
             return False
 
@@ -103,11 +103,11 @@ class NetBlocker:
             return []
 
     # -----------------------------------------------------------
-    # v0.6.3 (ADR-050 顺风车): 阻断规则持久化 + 重启重放
+    # v0.6.3 (ADR-050): block rule persistence + restart replay
     # -----------------------------------------------------------
 
     def _persist(self):
-        """原子快照 blocked 表到 persist_path (JSON, tmp+rename)。"""
+        """Atomically snapshot blocked table to persist_path (JSON, tmp+rename)."""
         if not self._persist_path:
             return
         import json as _json
@@ -128,10 +128,10 @@ class NetBlocker:
                     pass
                 raise
         except OSError as e:
-            print(f"  [!] NetBlock 快照失败: {e}", file=sys.stderr)
+            print(f"  [!] NetBlock snapshot failed: {e}", file=sys.stderr)
 
     def load_persisted(self) -> int:
-        """从快照恢复 blocked 表 (不重放规则)。返回恢复条数。"""
+        """Restore blocked table from snapshot (without replaying rules). Returns restored count."""
         if not self._persist_path or not self._persist_path.exists():
             return 0
         import json as _json
@@ -140,17 +140,17 @@ class NetBlocker:
                 data = _json.load(f)
             blocks = data.get('blocks', {}) if isinstance(data, dict) else {}
             self.blocked = {k: float(v) for k, v in blocks.items()}
-            print(f"  [NetBlock] 快照已恢复: {len(self.blocked)} 条阻断规则 "
+            print(f"  [NetBlock] Snapshot restored: {len(self.blocked)} block rules "
                   f"({self._persist_path})")
             return len(self.blocked)
         except (OSError, ValueError, TypeError) as e:
-            print(f"  [!] NetBlock 快照读取失败: {e}", file=sys.stderr)
+            print(f"  [!] NetBlock snapshot read failed: {e}", file=sys.stderr)
             return 0
 
     def replay(self) -> int:
-        """启动重放: 快照 → blocked 表 + iptables FORWARD DROP 重建。
-        返回重放成功条数。XDP 层不在镜像内 (bpftool 缺失, 已知限制),
-        重放覆盖实际生效的 iptables 层。"""
+        """Startup replay: snapshot -> blocked table + rebuild iptables FORWARD DROP.
+        Returns count of successfully replayed rules. XDP layer is not in the image (bpftool missing,
+        known limitation); replay covers the active iptables layer."""
         count = self.load_persisted()
         ok = 0
         for key, ts in list(self.blocked.items()):
@@ -165,20 +165,20 @@ class NetBlocker:
                          "--dport {port} -j DROP").format(ip=ip, port=port_num)
                 if subprocess.run(check.split(), capture_output=True,
                                   timeout=5).returncode == 0:
-                    print(f"  [NetBlock] ⟳ DROP {ip}:{port_num} 已存在, 跳过 "
-                          f"(快照 {time.strftime('%m-%d %H:%M', time.localtime(ts))})")
+                    print(f"  [NetBlock] ⟳ DROP {ip}:{port_num} already exists, skipped "
+                          f"(snapshot {time.strftime('%m-%d %H:%M', time.localtime(ts))})")
                     ok += 1
                     continue
                 subprocess.run(rule.split(), check=True,
                                capture_output=True, timeout=5)
                 ok += 1
-                print(f"  [NetBlock] ⏪ 重放 DROP {ip}:{port_num} "
-                      f"(快照 {time.strftime('%m-%d %H:%M', time.localtime(ts))})")
+                print(f"  [NetBlock] ⏪ Replayed DROP {ip}:{port_num} "
+                      f"(snapshot {time.strftime('%m-%d %H:%M', time.localtime(ts))})")
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
                 ValueError, OSError) as e:
-                print(f"  [!] NetBlock 重放失败 ({key}): {e}", file=sys.stderr)
+                print(f"  [!] NetBlock replay failed ({key}): {e}", file=sys.stderr)
         if count:
-            print(f"  [NetBlock] 重启恢复: {ok}/{count} 条重放成功")
+            print(f"  [NetBlock] Restart recovery: {ok}/{count} replayed successfully")
         return ok
 
 

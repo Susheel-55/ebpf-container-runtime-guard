@@ -1,121 +1,101 @@
-# ADR-054: 行为日志可校验化——哈希链、轮转修复与落盘路径优化
+# ADR-054: Verifiable Behavior Log — Hash Chain, Rotation Fix, and Flush Path Optimization
 
-## 状态
+## Status
 Accepted (v0.6.6)
 
-## 背景
+## Context
 
-v0.4.x 的 `behaviors.log` 是裸 JSONL：一行一个事件，好坏不论。它能回答"发生了什么"，
-但回答不了取证场景最基本的三问 —— **证据有没有被改过、有没有被删过、还在不在**。
+`behaviors.log` in v0.4.x was raw JSONL: one event per line, good or bad. It could answer "what happened," but could not answer the three fundamental forensic questions—**has the evidence been modified, has anything been deleted, and is it still there?**
 
-三处硬伤：
+Three hard flaws:
 
-1. **无完整性保护**：整行删掉、改一个字节，事后无从发现。
-2. **保留期写死 7 天**：`DEFAULT_RETAIN_DAYS` 没有配置入口，`main.py` 传参也没有。
-   取证场景下事故往往几周后才立案，7 天等于没有。
-3. **两个会直接丢证据的缺陷**（读代码时发现，此前未暴露）：
-   - `_maybe_rotate()` 用 `os.rename` 改名到 `behaviors.log.<日期>`，**同名会覆盖**。
-     一天内写满 `max_bytes` 触发两次轮转，第二份就把第一份顶掉。
-   - `_cleanup_old()` 用 `rsplit('.', 1)` 取日期段。文件名一旦加序号就 `ValueError`，
-     异常被 `except ValueError: pass` 吞掉 —— **旧文件永远不删**。
+1. **No integrity protection**: Deleting an entire line or flipping a single byte was undetectable afterward.
+2. **Retention hardcoded to 7 days**: `DEFAULT_RETAIN_DAYS` had no config entry point, and `main.py` passed no parameter. In forensics, incidents are often investigated weeks later—7 days is effectively none.
+3. **Two defects that directly lose evidence** (discovered while reading the code, previously unexposed):
+   - `_maybe_rotate()` used `os.rename` to rename to `behaviors.log.<date>`, **overwriting on name collision**. If `max_bytes` was filled twice in one day, the second rotation overwrote the first.
+   - `_cleanup_old()` used `rsplit('.', 1)` to extract the date suffix. Adding a sequence number caused `ValueError`, which was swallowed by `except ValueError: pass` — **old files were never deleted**.
 
-现有 `logs/` 里 `2026-09-17`（18MB）、`2026-09-18`（29MB）都没到 50MB，
-所以覆盖缺陷一直没被踩到。**一旦放开压测或调小 `max_bytes`，证据就没了。**
+Existing `logs/` files (`2026-09-17` at 18MB, `2026-09-18` at 29MB) never hit 50MB, so the overwrite defect was never triggered. **Once stress-tested or `max_bytes` lowered, evidence would be lost.**
 
-## 方案
+## Solution
 
-### 1. 日志格式 v2：链式哈希
+### 1. Log Format v2: Hash Chain
 
-每条记录追加三个字段（`LOG_FORMAT_VERSION` 1 → 2）：
+Three fields appended per record (`LOG_FORMAT_VERSION` 1 → 2):
 
 ```json
-{"version":2,"seq":123,"prev":"<上一条 hash>","timestamp":"...",...原有字段...,"hash":"<sha256>"}
+{"version":2,"seq":123,"prev":"<previous hash>","timestamp":"...",...original fields...,"hash":"<sha256>"}
 ```
 
-- `hash = sha256(prev + body)`，`body` 是去掉 `hash` 后的紧凑 JSON
-- `seq` 单调递增、跨文件连续；首条 `prev` 为 64 个 `0` 的创世值
-- **扁平结构**：新字段是加在顶层，`dashboard`/`server` 读取端不受影响
+- `hash = sha256(prev + body)`, where `body` is compact JSON without `hash`
+- `seq` increases monotonically and continuously across files; the first record's `prev` is the genesis value of 64 `0`s
+- **Flat structure**: new fields are added at the top level, leaving `dashboard`/`server` readers unaffected
 
-### 2. 规范化：只序列化一次
+### 2. Canonicalization: Serialize Once
 
 ```python
-body = _build_body(entry)                       # 紧凑 JSON，键序 = 插入序
+body = _build_body(entry)                       # Compact JSON, key order = insertion order
 digest = sha256(prev + body).hexdigest()
-line = body[:-1] + ',"hash":"' + digest + '"}\n'  # 追加而非二次序列化
+line = body[:-1] + ',"hash":"' + digest + '"}\n'  # Append instead of serializing twice
 ```
 
-校验端用 `json.dumps(rec, ensure_ascii=False, separators=(',',':'))` 复现同一字节串，
-**不用 `sort_keys`** —— 字典由写入端按固定顺序构造，`json.loads` 会保留文件中的顺序。
+The verifier reproduces the exact byte string using `json.dumps(rec, ensure_ascii=False, separators=(',',':'))` **without `sort_keys`** — dicts are constructed in fixed order by the writer, and `json.loads` preserves file order.
 
-### 3. 链的连续性（三种情况都要接得上）
+### 3. Chain Continuity (All Three Cases Must Reconnect)
 
-| 情况 | 处理 |
+| Case | Handling |
 |---|---|
-| 正常轮转 | 内存里的 `_last_hash` 直接作为新文件首条的 `prev` |
-| 进程重启 | 从**最新文件**的最后一个合法行恢复 `seq`/`hash`（尾读 64KB） |
-| 崩溃半行 | 向前回溯到最近合法 JSON；校验端遇到解析失败报 `PARSE_ERROR`，**不静默跳过**（否则可用"写坏一行"来隐藏篡改） |
+| Normal rotation | In-memory `_last_hash` becomes `prev` of the first record in the new file |
+| Process restart | Recover `seq`/`hash` from the last valid line of the **newest file** (tail-read 64KB) |
+| Crash half-line | Walk backward to the most recent valid JSON; verifier reports `PARSE_ERROR` on parse failure, **never silently skipping** (otherwise tampering could be hidden by "corrupting one line") |
 
-轮转文件名带序号：`behaviors.log.2026-11-14.001`、`.002` —— 从根上消除覆盖。
-`_cleanup_old` 改为正则匹配，同时兼容历史无序号文件名。
+Rotated filenames include sequence numbers: `behaviors.log.2026-11-14.001`, `.002` — eliminating overwrites at the root. `_cleanup_old` switched to regex matching while remaining compatible with legacy unnumbered filenames.
 
-### 4. 两种防伪模式
+### 4. Two Anti-Tamper Modes
 
-纯哈希链有个理论缺口：**攻击者改了记录，把整条链重算一遍照样能过**（代码开源）。
+A pure hash chain has a theoretical gap: **an attacker who modifies a record can recompute the entire chain and still pass** (code is open-source).
 
-| 模式 | 机制 | 防什么 | 代价 |
+| Mode | Mechanism | Protects Against | Trade-off |
 |---|---|---|---|
-| `hash`（默认） | `sha256(prev+body)` | 误删、误改、局部篡改 | 重算链可伪造 |
-| `hmac` | `HMAC-SHA256(key, prev+body)` | 上述 + 重算链伪造 | 第三方无密钥无法独立验证 |
+| `hash` (default) | `sha256(prev+body)` | Accidental deletion, corruption, partial tampering | Recomputing the chain can forge it |
+| `hmac` | `HMAC-SHA256(key, prev+body)` | All of the above + chain recomputation forgery | Third parties without the key cannot independently verify |
 
-密钥 `/etc/ebpf-guard/chain.key`（32 字节，0600）。**可验证性与防伪性不可兼得**，
-这是取证系统的固有取舍，不是实现缺陷。
+Key at `/etc/ebpf-guard/chain.key` (32 bytes, `0600`). **Public verifiability and anti-forgery cannot both be maximized simultaneously**; this is an inherent trade-off of forensic systems, not an implementation flaw.
 
-### 5. 校验器 `tools/verify_chain.py`
+### 5. Verifier `tools/verify_chain.py`
 
-逐行检查四件事：可解析 → `prev` 衔接 → `seq` 连续 → `hash` 正确。
-文件顺序按 `(日期, 序号)` 升序，活跃文件最后。发现首个异常即定位到**文件名 + 行号**，
-并说明"后续 N 条链全部失效"（这正体现哈希链的价值）。退出码 0/1，可进 CI。
-遇到 v1 文件报 `SKIP` 并**重新自举**期望值，不阻断后续 v2 文件的校验。
+Checks four things line-by-line: parseable → `prev` links → `seq` contiguous → `hash` valid. Files are ordered ascending by `(date, seq)`, with the active file last. On the first anomaly, it pinpoints **filename + line number** and notes "all subsequent N records in the chain are invalidated" (demonstrating the value of a hash chain). Exit code 0/1, CI-ready. On encountering a v1 file, it reports `SKIP` and **re-bootstraps** expected values without blocking verification of subsequent v2 files.
 
-### 6. 落盘路径性能优化（压测暴露）
+### 6. Flush Path Performance Optimization (Exposed by Benchmark)
 
-| 优化 | 前 | 后 |
+| Optimization | Before | After |
 |---|---|---|
 | `flush_interval` | 0.5s | **0.1s** |
-| 单条序列化 | `json.dumps` 7–10µs | **手写模板 4–5µs** |
+| Per-record serialization | `json.dumps` 7–10µs | **Hand-written template 4–5µs** |
 
-手写模板必须与 `json.dumps` **逐字节一致**，否则校验端重算的哈希全部对不上。
-三重保险：类型守卫（非预期类型回落）、转义扫描（引号/反斜杠/控制字符回落）、
-fuzz 单测（500 例随机串 + 边界用例断言两种实现等值）。
+The hand-written template must be **byte-for-byte identical** to `json.dumps`, otherwise the verifier's recomputed hashes will mismatch. Triple safeguard: type guard (fallback on unexpected types), escape scan (fallback on quotes/backslashes/control chars), and fuzz unit test (500 random strings + boundary cases asserting equivalence of both implementations).
 
-## 踩坑
+## Pitfalls
 
-- **`os.rename` 静默覆盖**：轮转不是"改名"而是"改名到可能已存在的名字"，
-  POSIX 下不报错直接顶掉。带序号命名是最小改动且彻底。
-- **`rsplit('.', 1)` 取日期**：加序号后取到的是 `001`，`strptime` 抛错被吞，
-  清理逻辑静默失效 —— 表现为"日志目录无限增长"，很难联想到清理代码。
-- **p95 尖峰的归因错位**：最初怀疑哈希拖慢消费，实测哈希只占 0.71µs/条；
-  真正的元凶是 0.5s 一次的批量 flush 阻塞 ringbuf 消费者。`flush_interval`
-  降到 0.1s 后 **p95 从 378ms 降到 20ms**。
-- **`json.dumps` 是真正的热点**：7–10µs/条，是哈希的十倍以上。这类"看起来
-  无害的标准库调用"才是吞吐上限的决定因素，凭直觉优化哈希等于白忙。
-- **校验器遇到 v1 文件会"冻结"后续**：最初把 legacy 文件当成致命错误处理，
-  导致混入一个旧文件后整份日志都不再校验。改为跳过 + 重新自举。
-- **跨重启续链必须读磁盘**：只靠内存状态会在重启后让 `seq` 归零、链断裂，
-  而单测恰好不会覆盖（同一个实例内写）。补了"重启后接续"的用例才暴露。
+- **`os.rename` silent overwrite**: Rotation isn't "renaming" but "renaming to a name that may already exist"; POSIX silently overwrites without error. Sequenced naming is minimal and thorough.
+- **`rsplit('.', 1)` date parsing**: Adding a sequence number extracted `001`, causing `strptime` to throw and be swallowed, silently disabling cleanup—manifesting as "unbounded log directory growth," hard to trace back to cleanup code.
+- **Misattributed p95 spikes**: Initially suspected hashing slowed consumption, but hashing measured only 0.71µs/event; the real culprit was batch flushing every 0.5s blocking the ringbuf consumer. Lowering `flush_interval` to 0.1s **dropped p95 from 378ms to 20ms**.
+- **`json.dumps` was the true hotspot**: 7–10µs/event, over 10x the cost of hashing. "Harmless-looking standard library calls" often govern the throughput ceiling; optimizing hashing by intuition would have been wasted effort.
+- **Verifier "froze" after encountering a v1 file**: Initially treated legacy files as fatal errors, halting verification for the entire log set once an old file was present. Changed to skip + re-bootstrap.
+- **Cross-restart chaining must read disk**: Relying only on in-memory state resets `seq` to zero and breaks the chain on restart, which unit tests missed (writing within a single instance). Exposed only after adding a "resume after restart" test case.
 
-## 后果
+## Consequences
 
-**能力**
+**Capabilities**
 
-- ✅ 日志的增、删、改均可检出并定位到行号；跨文件、跨重启链连续
-- ✅ 篡改检出 100%（哈希链的天然属性）
-- ✅ 取证模式保留期 90 天，普通模式 7 天，均可在 `monitor.yaml` 配置
-- ✅ 15 万条真实日志（跨两个文件）实测链完整
+- ✅ Additions, deletions, and modifications to logs are detectable down to the line number; chain is continuous across files and restarts
+- ✅ 100% tamper detection (inherent property of hash chains)
+- ✅ Forensics mode retention 90 days, normal mode 7 days, both configurable in `monitor.yaml`
+- ✅ Verified chain integrity across 150,000 real log records (spanning two files)
 
-**性能**（k3s 停、4 核 VM）
+**Performance** (k3s stopped, 4-core VM)
 
-| 速率 | 丢包 | p50 | p95 |
+| Rate | Drop Rate | p50 | p95 |
 |---|---|---|---|
 | 6000 ev/s | 0% | 15ms | 41ms |
 | 8000 ev/s | 0% | 14ms | 144ms |
@@ -123,18 +103,18 @@ fuzz 单测（500 例随机串 + 边界用例断言两种实现等值）。
 | 12000 ev/s | 4.79% | 177ms | 465ms |
 | 15000 ev/s | 17.03% | 656ms | 840ms |
 
-- 稳定上限由约 4000 ev/s 提升至 **10000 ev/s**（2.5x）
-- 每次记录新增约 110 字节（`seq`/`prev`/`hash`），文件体积约 +45%
+- Stable ceiling improved from ~4000 ev/s to **10000 ev/s** (2.5x)
+- Each record adds ~110 bytes (`seq`/`prev`/`hash`), ~+45% file size
 
-**代价**
+**Trade-offs**
 
-- ❌ 纯 hash 模式下，能重算整条链的攻击者仍可伪造（需 hmac 模式）
-- ❌ 默认 7 天保留期对取证仍偏短，须显式切到取证模式
-- 📝 校验是离线工具，未接入面板（下一步可做成「证据包导出」按钮）
+- ❌ In pure `hash` mode, an attacker who can recompute the entire chain can still forge it (`hmac` mode required)
+- ❌ Default 7-day retention is still short for forensics; must explicitly switch to forensics mode
+- 📝 Verifier is an offline CLI tool, not yet wired into the panel (next step could be an "Export Evidence Bundle" button)
 
-## 关联
+## Related
 
-- ADR-037（性能压测方法与 IO 瓶颈归因）——本次压测沿用其逐事件配对方法
-- ADR-038（BehaviorLogger buffered writer + 按天轮转）——本 ADR 修正其轮转命名与清理缺陷
-- 决策 #37（flush 间隔与压测口径）
-- 答辩故事："检测 → 研判 → 攻击链 → **可校验证据**"的完整闭环
+- ADR-037 (Performance benchmark methodology and I/O bottleneck attribution) — this benchmark reused its per-event pairing method
+- ADR-038 (BehaviorLogger buffered writer + daily rotation) — this ADR fixes its rotation naming and cleanup defects
+- Decision #37 (flush interval and benchmark methodology)
+- Defense narrative: complete closed loop of "Detection → Analysis → Attack Chain → **Verifiable Evidence**"

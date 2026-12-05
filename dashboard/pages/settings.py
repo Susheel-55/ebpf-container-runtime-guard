@@ -1,4 +1,4 @@
-"""⚙️ 设置 — AI 配置(admin+运维) / 改密码(所有) / 临时授权(admin+运维) (v0.3.8)"""
+"""⚙️ Settings — AI Config (admin+operator) / Password (all) / Temp Tokens (admin+operator) (v0.3.8)"""
 
 import sys
 from pathlib import Path
@@ -9,40 +9,40 @@ import streamlit as st
 
 from common import AI_CONFIG_PATH, AUTH, TOKENS
 
-ROLE_LABELS = {'admin': '管理员', 'operator': '运维', 'analyst': '安全员'}
+ROLE_LABELS = {'admin': 'Admin', 'operator': 'Operator', 'analyst': 'Analyst'}
 
 
 def run():
     username = st.session_state.get('username', '')
     role = st.session_state.get('role', '')
 
-    st.title("⚙️ 设置")
+    st.title("⚙️ Settings")
 
     # ================================================================
-    # 修改自己密码 — 所有角色
+    # Change own password — all roles
     # ================================================================
-    st.subheader("🔑 修改密码")
+    st.subheader("🔑 Change Password")
     with st.form("change_pw_form"):
-        old_pw = st.text_input("当前密码", type="password")
-        new_pw = st.text_input("新密码（≥6位）", type="password")
-        if st.form_submit_button("修改密码"):
+        old_pw = st.text_input("Current Password", type="password")
+        new_pw = st.text_input("New Password (≥6 chars)", type="password")
+        if st.form_submit_button("Change Password"):
             if not AUTH.verify(username, old_pw):
-                st.error("❌ 当前密码错误")
+                st.error("❌ Current password is incorrect")
             elif len(new_pw) < 6:
-                st.error("新密码至少 6 位")
+                st.error("New password must be at least 6 characters")
             elif AUTH.change_password(username, new_pw):
-                st.toast("✅ 密码已修改")
+                st.toast("✅ Password updated")
                 st.rerun()
 
     st.divider()
 
     # ================================================================
-    # AI 配置 — admin + operator
+    # AI Config — admin + operator
     # ================================================================
     if role in ('admin', 'operator'):
-        st.subheader("🤖 AI 配置")
-        st.caption("填写后点击保存 — guard 热加载 3 秒生效，无需重启。"
-                   "API Key 仅保存在本地 ai_config.yaml（gitignored）")
+        st.subheader("🤖 AI Configuration")
+        st.caption("Click save after editing — guard hot-reloads within 3 seconds without restart. "
+                   "API Key is stored only in local ai_config.yaml (gitignored)")
 
         ai_cfg = {}
         if AI_CONFIG_PATH.exists():
@@ -53,33 +53,33 @@ def run():
                 pass
 
         has_key = bool(ai_cfg.get('api_key'))
-        ai_status = "✅ 已启用" if has_key else "⚠️ 未配置 (AI 研判禁用)"
-        st.markdown(f"**当前状态**: {ai_status} · "
+        ai_status = "✅ Enabled" if has_key else "⚠️ Not Configured (AI analysis disabled)"
+        st.markdown(f"**Status**: {ai_status} · "
                     f"Model: `{ai_cfg.get('model', 'deepseek-chat')}` · "
                     f"Base URL: `{ai_cfg.get('base_url', 'https://api.deepseek.com/v1')}`")
 
         with st.form("ai_config_form"):
             base_url = st.text_input(
-                "Base URL（OpenAI 兼容端点）",
+                "Base URL (OpenAI-compatible endpoint)",
                 value=ai_cfg.get('base_url', 'https://api.deepseek.com/v1'),
                 placeholder="https://api.deepseek.com/v1")
             model = st.text_input(
                 "Model", value=ai_cfg.get('model', 'deepseek-chat'))
-            key_placeholder = ("已配置 (sk-...%s)" % ai_cfg['api_key'][-4:]
+            key_placeholder = ("Configured (sk-...%s)" % ai_cfg['api_key'][-4:]
                                if has_key else "sk-...")
             api_key = st.text_input(
-                "API Key（留空 = 保留现有）",
+                "API Key (leave blank to keep existing)",
                 type="password", placeholder=key_placeholder)
             c1, c2 = st.columns(2)
             auto_th = c1.number_input(
-                "自动响应阈值 (%)",
+                "Auto-Response Threshold (%)",
                 value=int(ai_cfg.get('auto_response_threshold', 85)),
                 min_value=0, max_value=100)
             review_th = c2.number_input(
-                "人工研判阈值 (%)",
+                "Human Review Threshold (%)",
                 value=int(ai_cfg.get('pending_review_threshold', 60)),
                 min_value=0, max_value=100)
-            save_ai = st.form_submit_button("💾 保存 AI 配置")
+            save_ai = st.form_submit_button("💾 Save AI Config")
 
             if save_ai:
                 new_cfg = {
@@ -93,71 +93,71 @@ def run():
                     with open(AI_CONFIG_PATH, 'w') as f:
                         _yaml.safe_dump(new_cfg, f, allow_unicode=True,
                                         sort_keys=False)
-                    st.toast("✅ AI 配置已保存 — guard 热加载生效")
+                    st.toast("✅ AI config saved — guard hot-reload active")
                     st.rerun()
                 except Exception as e:
-                    st.error(f"保存失败: {e}")
+                    st.error(f"Save failed: {e}")
 
         st.divider()
 
         # ================================================================
-        # 临时授权 token — admin 可发 add_member/add_rule; operator 仅 add_rule
+        # Temporary auth token — admin issues add_member/add_rule; operator issues add_rule
         # ================================================================
-        st.subheader("🔑 临时授权")
-        st.caption("为低权限角色（如安全员）发放一次性临时 token，"
-                   "用于越权操作（添加规则/成员）。"
-                   "有效期 1-5 分钟，使用后自动失效，全程审计。")
+        st.subheader("🔑 Temporary Authorization")
+        st.caption("Issue one-time temporary tokens to lower-privilege roles (e.g. analyst) "
+                   "for elevated operations (add rule/member). "
+                   "Valid for 1–5 minutes, invalidated after use, fully audited.")
 
         grantable = ['add_rule'] if role == 'operator' \
             else ['add_member', 'add_rule']
-        purpose_labels = {'add_member': '添加成员', 'add_rule': '添加规则'}
+        purpose_labels = {'add_member': 'Add Member', 'add_rule': 'Add Rule'}
 
         with st.form("grant_token_form"):
             c1, c2 = st.columns(2)
             purpose = c1.selectbox(
-                "授权用途",
+                "Purpose",
                 grantable,
                 format_func=lambda p: purpose_labels.get(p, p))
-            ttl = c2.slider("有效期（分钟）", 1, 5, 3)
-            if st.form_submit_button("🎫 生成临时 token"):
+            ttl = c2.slider("TTL (minutes)", 1, 5, 3)
+            if st.form_submit_button("🎫 Generate Temp Token"):
                 token = TOKENS.generate(purpose, username, ttl=ttl * 60)
                 if token:
                     st.session_state['generated_token'] = token
                     st.session_state['token_purpose'] = purpose
                     st.rerun()
                 else:
-                    st.error("生成失败（权限或用途不合法）")
+                    st.error("Generation failed (invalid permission or purpose)")
 
         if st.session_state.get('generated_token'):
             t = st.session_state['generated_token']
             p = st.session_state['token_purpose']
             st.code(t)
-            st.caption(f"用途: {purpose_labels.get(p, p)} · "
-                       f"有效期 {ttl} 分钟 · 使用后失效")
-            if st.button("🎫 已发放完毕，清除显示"):
+            st.caption(f"Purpose: {purpose_labels.get(p, p)} · "
+                       f"TTL {ttl} min · Single-use")
+            if st.button("🎫 Done, clear display"):
                 st.session_state.pop('generated_token', None)
                 st.session_state.pop('token_purpose', None)
                 st.rerun()
 
-        # 当前有效 token 列表 + 撤销
+        # Active tokens + revoke
         active = TOKENS.list_active()
         if active:
-            with st.expander(f"📋 有效 token ({len(active)} 个)"):
+            with st.expander(f"📋 Active Tokens ({len(active)})"):
                 for t in active:
                     st.markdown(
                         f"- `{t['token']}` · {purpose_labels.get(t['purpose'], t['purpose'])}"
-                        f" · 发放者 {t['grantor']} · "
-                        f"剩余 {int((t['expires'] - __import__('time').time()) / 60)} 分钟")
-                    if st.button(f"撤销 {t['token']}", key=f"revoke_{t['token']}"):
+                        f" · Grantor {t['grantor']} · "
+                        f"{int((t['expires'] - __import__('time').time()) / 60)} min left")
+                    if st.button(f"Revoke {t['token']}", key=f"revoke_{t['token']}"):
                         TOKENS.revoke(t['token'], username)
-                        st.toast("已撤销")
+                        st.toast("Revoked")
                         st.rerun()
 
-        # 授权审计
+        # Auth audit
         import json as _json
         audit_path = Path(__file__).parent.parent / "auth_audit.log"
         if audit_path.exists():
-            with st.expander("📋 授权审计"):
+            with st.expander("📋 Authorization Audit"):
                 rows = []
                 for line in open(audit_path):
                     line = line.strip()
@@ -176,7 +176,7 @@ def run():
                         'timestamp', ascending=False).head(50),
                         use_container_width=True, hide_index=True)
     else:
-        st.info("AI 配置和临时授权仅 admin/运维 可用 — 你可在此修改自己的密码")
+        st.info("AI config and temporary tokens are only available to admin/operator — you can change your password above")
 
 
 run()

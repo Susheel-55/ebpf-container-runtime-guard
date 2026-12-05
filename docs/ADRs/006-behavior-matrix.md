@@ -1,29 +1,29 @@
-# ADR-006: 行为矩阵而非 CVE 签名
+# ADR-006: Behavior Matrix Instead of CVE Signatures
 
-## 状态
+## Status
 Accepted (v0.2.0)
 
-## 背景
-直接"一个 CVE 一条规则"会掉进签名检测的坑——变种一改参数就绕过。
+## Context
+Taking a naive "one rule per CVE" approach falls into the trap of signature-based detection—a variant only needs to change a parameter to bypass it.
 
-## 验证过程
-讨论规则库设计时提出"针对不同 CVE 做不同特征检测"，升级为行为特征抽取后，用真实场景验证：
-- 现代 `strace` 实际使用了 6+ 种不同的 ptrace 操作码（PTRACE_SECCOMP_GET_METADATA、PTRACE_SYSCALL、PTRACE_GET_SYSCALL_INFO 等），不仅限于传统的 PTRACE_ATTACH
-- 若匹配具体操作码，检测永远不触发
+## Verification
+While designing the rule base, we initially proposed "specific feature detection for different CVEs." After upgrading to behavioral feature extraction and validating with real scenarios:
+- Modern `strace` actually uses 6+ different ptrace opcodes (`PTRACE_SECCOMP_GET_METADATA`, `PTRACE_SYSCALL`, `PTRACE_GET_SYSCALL_INFO`, etc.), not just the traditional `PTRACE_ATTACH`
+- Matching a specific opcode would cause detection to never trigger
 
-## 备选方案
-- ❌ 签名式：`comm == "runc"` → 换名字即绕过
-- ✅ 行为式：`fstype=proc + target_pid=1` → 匹配行为方向，CVE 作为关联元数据
+## Alternatives
+- ❌ Signature-based: `comm == "runc"` → bypassed simply by renaming the binary
+- ✅ Behavior-based: `fstype=proc + target_pid=1` → matches behavioral direction, with CVE as associated metadata
 
-## 决策
-采用行为矩阵（`attack_matrix.py`）：8 攻击向量 × 6 组合规则，10 秒窗口组合评分。**关键洞察：从"怎么逃"到"逃向谁"**——ptrace 检测匹配 `target_pid=1` 而非具体操作码。
+## Decision
+Adopted the behavior matrix (`attack_matrix.py`): 8 attack vectors × 6 combination rules, with 10-second window composite scoring. **Key insight: shift from "how it escapes" to "who it escapes toward"**—ptrace detection matches `target_pid=1` rather than specific opcodes.
 
-## 后果
-- ✅ 抗绕过：参数级变化不影响检测；行为方向稳定
-- ✅ CVE 降级为关联信息：攻击模式复用（同行为不同 CVE 变种）自动覆盖
-- ❌ 抽象成本：规则编写需理解攻击意图而非表面特征
-- 📝 设计哲学：检测匹配"攻击者想干什么"，而非"攻击者用了什么"
+## Consequences
+- ✅ Bypass resistance: parameter-level changes do not affect detection; behavioral direction is stable
+- ✅ CVE downgraded to associated metadata: attack pattern reuse (different CVE variants with the same behavior) is automatically covered
+- ❌ Abstraction cost: writing rules requires understanding attack intent rather than surface-level artifacts
+- 📝 Design philosophy: detection matches "what the attacker wants to do," not "what tool/flag the attacker used"
 
-## 关联
-- [ADR-032](032-rule-engine-conditions.md)：规则引擎条件树重构，行为表达式能力升级
-- [ADR-014](014-graded-automation.md)：行为矩阵置信度驱动分级响应
+## Related
+- [ADR-032](032-rule-engine-conditions.md): Rule engine condition tree refactor, upgrading behavioral expression capability
+- [ADR-014](014-graded-automation.md): Behavior matrix confidence drives graded response

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""规则 schema 校验与归一化（v0.4.0 规则引擎重构）
+"""Rule schema validation and normalization (v0.4.0 rule engine refactor)
 
-condition 为嵌套条件树:
-- 每个节点是单键 dict, 键 ∈ {all, any, not, 字段名}
-- all / any: 值是条件节点列表
-- not: 值是单个条件节点
-- 字段名: 叶子, 值为 标量(精确) | 标量列表(OR 精确) | 单键操作符 dict
-- 操作符: neq / startswith / endswith / contains / glob / exists
+condition is a nested condition tree:
+- Each node is a single-key dict, key in {all, any, not, field_name}
+- all / any: value is a list of condition nodes
+- not: value is a single condition node
+- field_name: leaf, value is scalar(exact) | scalar_list(OR exact) | single-key operator dict
+- operators: neq / startswith / endswith / contains / glob / exists / bitand
 """
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 EVENT_TYPES = ("mount", "ptrace", "execve", "connect", "openat", "capset")
 
-# 与 main.py event_dict 构造同步; 新增探针字段时需更新此注册表
+# Synchronized with main.py event_dict construction; update this registry when adding new probe fields
 KNOWN_FIELDS = {
     "event_type", "pid", "uid", "comm", "container_id", "timestamp",
     "fstype", "target_path", "target_pid", "request", "daddr", "dport",
@@ -25,11 +25,11 @@ MAX_DEPTH = 5
 
 
 class RuleValidationError(ValueError):
-    """规则校验失败"""
+    """Rule validation failed"""
 
 
 def validate_rules(rules):
-    """批量校验, 返回 [(index, error_msg)] 列表; 合法规则返回 []"""
+    """Batch validate, returning [(index, error_msg)] list; returns [] if all valid"""
     errors = []
     for i, rule in enumerate(rules):
         try:
@@ -40,57 +40,57 @@ def validate_rules(rules):
 
 
 def validate_rule(rule):
-    """校验单条规则, 非法时 raise RuleValidationError"""
+    """Validate a single rule, raising RuleValidationError if invalid"""
     if not isinstance(rule, dict):
-        raise RuleValidationError("规则必须是 YAML map")
+        raise RuleValidationError("Rule must be a YAML map")
     for required in ("name", "event_type", "severity", "condition"):
         if required not in rule:
-            raise RuleValidationError(f"缺少必填字段: {required}")
+            raise RuleValidationError(f"Missing required field: {required}")
     name = rule["name"]
     if not isinstance(name, str) or not name:
-        raise RuleValidationError("name 必须是非空字符串")
+        raise RuleValidationError("name must be a non-empty string")
     event_type = rule["event_type"]
     if not isinstance(event_type, str) or event_type not in EVENT_TYPES:
         raise RuleValidationError(
-            f"event_type 必须是 {list(EVENT_TYPES)} 之一, got {event_type!r}")
+            f"event_type must be one of {list(EVENT_TYPES)}, got {event_type!r}")
     severity = rule["severity"]
     if not isinstance(severity, str) or severity.upper() not in SEVERITIES:
         raise RuleValidationError(
-            f"severity 必须是 {list(SEVERITIES)} 之一, got {severity!r}")
+            f"severity must be one of {list(SEVERITIES)}, got {severity!r}")
     if "exclude" in rule:
         raise RuleValidationError(
-            "exclude 已移除 (v0.4), 请用 condition 内的 not 表达")
+            "exclude was removed (v0.4), please use 'not' inside condition")
     _validate_node(rule["condition"], "condition", depth=1)
 
 
 def _validate_node(node, path, depth):
-    """校验一个条件节点（单键 dict）"""
+    """Validate a condition node (single-key dict)"""
     if not isinstance(node, dict):
-        raise RuleValidationError(f"{path}: 条件节点必须是 map, got {type(node).__name__}")
+        raise RuleValidationError(f"{path}: condition node must be a map, got {type(node).__name__}")
     if len(node) != 1:
-        raise RuleValidationError(f"{path}: 条件节点必须只有 1 个键, got {sorted(node)}")
+        raise RuleValidationError(f"{path}: condition node must have exactly 1 key, got {sorted(node)}")
     if depth > MAX_DEPTH:
-        raise RuleValidationError(f"{path}: 嵌套深度超过 {MAX_DEPTH}")
+        raise RuleValidationError(f"{path}: nesting depth exceeds {MAX_DEPTH}")
     (key, val), = node.items()
     if key == "event_type":
-        raise RuleValidationError(f"{path}: event_type 必须放在规则顶层, 不能出现在 condition 内")
+        raise RuleValidationError(f"{path}: event_type must be at rule top-level, not inside condition")
     if key in CONDITION_KEYS:
         _validate_combinator(key, val, path, depth)
     elif key in KNOWN_FIELDS:
         _validate_leaf(key, val, path)
     else:
         raise RuleValidationError(
-            f"{path}: 未知字段 {key!r} (注册表: {sorted(KNOWN_FIELDS)})")
+            f"{path}: unknown field {key!r} (registry: {sorted(KNOWN_FIELDS)})")
 
 
 def _validate_combinator(key, val, path, depth):
     if key == "not":
         if not isinstance(val, dict):
-            raise RuleValidationError(f"{path}.not: 必须是单个条件节点")
+            raise RuleValidationError(f"{path}.not: must be a single condition node")
         _validate_node(val, f"{path}.not", depth + 1)
         return
     if not isinstance(val, list) or not val:
-        raise RuleValidationError(f"{path}.{key}: 必须是非空条件节点列表")
+        raise RuleValidationError(f"{path}.{key}: must be a non-empty list of condition nodes")
     for i, item in enumerate(val):
         _validate_node(item, f"{path}.{key}[{i}]", depth + 1)
 
@@ -98,78 +98,78 @@ def _validate_combinator(key, val, path, depth):
 def _validate_leaf(field, spec, path):
     if isinstance(spec, dict):
         if len(spec) != 1:
-            raise RuleValidationError(f"{path}.{field}: 操作符节点必须只有 1 个键")
+            raise RuleValidationError(f"{path}.{field}: operator node must have exactly 1 key")
         (op, v), = spec.items()
         if op not in OPS:
             raise RuleValidationError(
-                f"{path}.{field}: 未知操作符 {op!r}, 可用 {list(OPS)}")
+                f"{path}.{field}: unknown operator {op!r}, available {list(OPS)}")
         _validate_op_value(op, v, f"{path}.{field}")
     elif isinstance(spec, list):
         if not spec:
-            raise RuleValidationError(f"{path}.{field}: 列表不能为空")
+            raise RuleValidationError(f"{path}.{field}: list cannot be empty")
         for item in spec:
             if isinstance(item, list):
-                raise RuleValidationError(f"{path}.{field}: 列表元素不能嵌套列表")
-            _validate_leaf(field, item, path)  # 元素: 标量 或 操作符 dict
+                raise RuleValidationError(f"{path}.{field}: list elements cannot be nested lists")
+            _validate_leaf(field, item, path)  # element: scalar or operator dict
     elif not isinstance(spec, (str, int, bool)):
         raise RuleValidationError(
-            f"{path}.{field}: 叶子值必须是标量/列表/操作符 map")
+            f"{path}.{field}: leaf value must be scalar/list/operator map")
 
 
 def _validate_op_value(op, v, path):
     if op == "exists":
         if not isinstance(v, bool):
-            raise RuleValidationError(f"{path}.exists: 值必须是 true/false")
+            raise RuleValidationError(f"{path}.exists: value must be true/false")
         return
     if op == "bitand":
         if not isinstance(v, int) or isinstance(v, bool):
-            raise RuleValidationError(f"{path}.bitand: 值必须是整数 (位掩码)")
+            raise RuleValidationError(f"{path}.bitand: value must be an integer (bitmask)")
         return
     if isinstance(v, (str, int, bool)):
         return
     if isinstance(v, list) and v and all(isinstance(x, (str, int, bool)) for x in v):
         return
-    raise RuleValidationError(f"{path}.{op}: 值必须是标量或标量列表")
+    raise RuleValidationError(f"{path}.{op}: value must be scalar or list of scalars")
 
 
 def normalize_ai_rule(rule):
-    """AI 建议规则归一化到新 schema。
+    """Normalize AI-suggested rule to the new schema.
 
-    兼容旧式扁平 condition（event_type 提顶层、多字段包 all、exclude 转 not/any）。
-    返回 (rule, error); error 非 None 时 rule 不可用。
+    Compatible with legacy flat conditions (hoists event_type to top-level, wraps multi-fields in all, converts exclude to not/any).
+    Returns (rule, error); when error is not None, rule is unusable.
     """
     if not isinstance(rule, dict):
-        return None, "规则必须是 map"
+        return None, "rule must be a map"
     out = {k: v for k, v in rule.items() if k != "exclude"}
     condition = out.get("condition")
     nodes = []
 
     if condition is not None:
         if not isinstance(condition, dict):
-            return None, "condition 必须是 map"
+            return None, "condition must be a map"
         condition = dict(condition)
-        if "event_type" in condition:  # 旧式: event_type 在 condition 内 → 提顶层
+        if "event_type" in condition:  # Legacy: event_type inside condition -> hoist to top-level
             if out.get("event_type") is None:
                 out["event_type"] = condition.pop("event_type")
             else:
-                del condition["event_type"]  # 顶层优先
+                del condition["event_type"]  # top-level takes precedence
         if any(k in CONDITION_KEYS for k in condition):
-            nodes = [condition]  # 已是条件树
+            nodes = [condition]  # already a condition tree
         else:
-            nodes = [{k: v} for k, v in condition.items()]  # 旧式扁平多字段
+            nodes = [{k: v} for k, v in condition.items()]  # legacy flat multi-field
 
     if "exclude" in rule:
         exc = rule["exclude"]
         if not isinstance(exc, dict) or not exc:
-            return None, "exclude 必须是非空 map"
+            return None, "exclude must be a non-empty map"
         nodes.append({"not": {"any": [{k: v} for k, v in exc.items()]}})
 
     if not nodes:
-        return None, "condition 不能为空 (规则将恒真)"
+        return None, "condition cannot be empty (rule would always match)"
     if len(nodes) == 1:
         out["condition"] = nodes[0]
     else:
         out["condition"] = {"all": nodes}
     if out.get("event_type") is None:
-        return None, "缺少 event_type"
+        return None, "missing event_type"
     return out, None

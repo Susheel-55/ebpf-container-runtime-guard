@@ -26,7 +26,7 @@ import docker
 # Add src to path for module imports
 sys.path.insert(0, str(Path(__file__).parent / 'src'))
 
-# v0.4.1: BCC → libbpf CO-RE (自研 ctypes 加载层)
+# v0.4.1: BCC → libbpf CO-RE (custom ctypes loader layer)
 from core.bpf_runtime import BpfRuntime
 
 from detector.engine import EscapeDetector, print_alert
@@ -75,33 +75,33 @@ PTRACE_MAP = {
 
 
 class _NsenterNetBlocker:
-    """K8s 容器化 netblocker (v0.5.4): nsenter 进宿主 netns 执行宿主 iptables。
+    """K8s containerized netblocker (v0.5.4): nsenter into host netns to run host iptables.
 
-    容器内无 iptables 且 netns 隔离 — nsenter -t 1 -m -n 用宿主的命令
-    操作宿主的 FORWARD 链, 真实阻断 C2。
-    v0.6.3: persist_path — block/unblock 同步快照 + replay() 重启重放
-    (与 NetBlocker 同一快照文件格式, 独立实例使用)。
+    Containers lack iptables and have isolated netns — nsenter -t 1 -m -n uses host commands
+    to manipulate the host FORWARD chain, genuinely blocking C2 traffic.
+    v0.6.3: persist_path — synchronous block/unblock snapshot + replay() on restart
+    (same snapshot file format as NetBlocker, used by a separate instance).
     """
 
     _IPT_PREFIX = ["nsenter", "-t", "1", "-m", "-n", "iptables"]
 
     def __init__(self, persist_path=None):
-        self.blocked = {}  # "ip:port" -> ts (保持与 NetBlocker 兼容)
+        self.blocked = {}  # "ip:port" -> ts (kept compatible with NetBlocker)
         self._persist_path = persist_path
 
     def _run(self, argv):
-        """执行 iptables argv (列表化, 无 shell)。失败向 stderr 输出可操作告警。"""
+        """Execute iptables argv (list-based, no shell). Prints actionable warning to stderr on failure."""
         try:
             subprocess.run(argv, check=True, capture_output=True, timeout=10)
             return True
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
                 OSError) as e:
-            print(f"  [!] nsenter iptables 失败: {' '.join(argv)} — {e}",
+            print(f"  [!] nsenter iptables failed: {' '.join(argv)} — {e}",
                   file=sys.stderr)
             return False
 
     def _drop_exists(self, ip, port):
-        """-C 探测 FORWARD DROP 是否已存在 (幂等; 不存在不算错误, 不告警)。"""
+        """Probe with -C whether FORWARD DROP already exists (idempotent; non-existence is not an error, no warning)."""
         try:
             r = subprocess.run(
                 self._IPT_PREFIX + ["-C", "FORWARD", "-d", ip, "-p", "tcp",
@@ -109,7 +109,7 @@ class _NsenterNetBlocker:
                 capture_output=True, timeout=10)
             return r.returncode == 0
         except (subprocess.TimeoutExpired, OSError) as e:
-            print(f"  [!] nsenter iptables -C 探测失败: "
+            print(f"  [!] nsenter iptables -C probe failed: "
                   f"{ip}:{port} — {e}", file=sys.stderr)
             return False
 
@@ -130,7 +130,7 @@ class _NsenterNetBlocker:
         if key in self.blocked:
             return False
         if not self._drop_exists(ip, port) and not self._insert_drop(ip, port):
-            return False  # 真实阻断失败 → 不虚报已阻断 (v0.6.4 H2)
+            return False  # Actual block failed → do not falsely report as blocked (v0.6.4 H2)
         self.blocked[key] = time.time()
         print(f"  [NetBlock] nsenter DROP {ip}:{port}")
         self._persist()
@@ -139,7 +139,7 @@ class _NsenterNetBlocker:
     def unblock(self, ip, port):
         key = f"{ip}:{port}"
         if self._drop_exists(ip, port) and not self._delete_drop(ip, port):
-            return False  # 删除失败: 保留快照以便重试 (v0.6.4 H2)
+            return False  # Deletion failed: keep snapshot for retry (v0.6.4 H2)
         self.blocked.pop(key, None)
         self._persist()
         return True
@@ -152,7 +152,7 @@ class _NsenterNetBlocker:
             with open(self._persist_path, 'w') as f:
                 json.dump({"version": 1, "blocks": self.blocked}, f)
         except OSError as e:
-            print(f"  [!] NetBlock 快照失败: {e}", file=sys.stderr)
+            print(f"  [!] NetBlock snapshot failed: {e}", file=sys.stderr)
 
     def load_persisted(self):
         if not self._persist_path or not os.path.exists(self._persist_path):
@@ -163,11 +163,11 @@ class _NsenterNetBlocker:
                 data = json.load(f)
             blocks = data.get('blocks', {}) if isinstance(data, dict) else {}
             self.blocked = {k: float(v) for k, v in blocks.items()}
-            print(f"  [NetBlock] 快照已恢复: {len(self.blocked)} 条 "
+            print(f"  [NetBlock] Snapshot restored: {len(self.blocked)} rules "
                   f"({self._persist_path})")
             return len(self.blocked)
         except (OSError, ValueError, TypeError) as e:
-            print(f"  [!] NetBlock 快照读取失败: {e}", file=sys.stderr)
+            print(f"  [!] Failed to read NetBlock snapshot: {e}", file=sys.stderr)
             return 0
 
     def replay(self):
@@ -181,16 +181,16 @@ class _NsenterNetBlocker:
                     continue
                 if not self._drop_exists(ip, port) and \
                         not self._insert_drop(ip, port):
-                    print(f"  [!] NetBlock 重放失败 ({key}): "
-                          f"iptables 插入失败", file=sys.stderr)
+                    print(f"  [!] NetBlock replay failed ({key}): "
+                          f"iptables insert failed", file=sys.stderr)
                     continue
                 ok += 1
-                print(f"  [NetBlock] ⏪ 重放 DROP {ip}:{port} "
-                      f"(快照 {time.strftime('%m-%d %H:%M', time.localtime(ts))})")
+                print(f"  [NetBlock] ⏪ Replayed DROP {ip}:{port} "
+                      f"(snapshot {time.strftime('%m-%d %H:%M', time.localtime(ts))})")
             except Exception as e:
-                print(f"  [!] NetBlock 重放失败 ({key}): {e}", file=sys.stderr)
+                print(f"  [!] NetBlock replay failed ({key}): {e}", file=sys.stderr)
         if count:
-            print(f"  [NetBlock] 重启恢复: {ok}/{count} 条重放成功")
+            print(f"  [NetBlock] Restart recovery: {ok}/{count} rules replayed")
         return ok
 
     def cleanup_expired(self):
@@ -211,10 +211,10 @@ class _NsenterNetBlocker:
 
 
 class _NoopNetBlocker:
-    """K8s 容器化降级 netblocker (v0.5.3): 容器内无 iptables 时 no-op。"""
+    """K8s containerized fallback netblocker (v0.5.3): no-op when iptables is unavailable in container."""
 
     def block(self, ip, port):
-        print(f"  [NetBlock] (no-op) 容器内无 iptables, 跳过 DROP {ip}:{port}")
+        print(f"  [NetBlock] (no-op) No iptables in container, skipping DROP {ip}:{port}")
         return False
 
     def unblock(self, ip, port):
@@ -249,7 +249,7 @@ class ContainerEscapeMonitor:
         script_dir = Path(__file__).parent.resolve()
         ebpf_obj_file = str(script_dir / ".build" / "escape-detect.bpf.o")
 
-        # 1. Load eBPF program (CO-RE, make build 预编译)
+        # 1. Load eBPF program (CO-RE, precompiled via make build)
         print("[1/8] Loading eBPF program (CO-RE)...")
         self.bpf = BpfRuntime(ebpf_obj_file)
 
@@ -259,8 +259,8 @@ class ContainerEscapeMonitor:
 
         # 3. Load response strategies
         print("[3/8] Loading response strategies...")
-        # v0.5.3: runtime 未探测前不初始化 Docker responder (容器内无 docker.sock
-        # 会 sys.exit); 步骤 10 按 runtime 分支初始化对应引擎
+        # v0.5.3: Do not initialize Docker responder before runtime detection
+        # (missing docker.sock in container calls sys.exit); step 10 initializes by runtime branch
         self.responder = None
         # 4. Initialize attack matrix (Tier 2: behavior → CVE)
         print("[4/8] Initializing attack matrix...")
@@ -276,7 +276,7 @@ class ContainerEscapeMonitor:
             results_path=str(script_dir / "logs" / "ai_results.log"))
         self.ai.start()
 
-        # 6. Detect container runtime (v0.5.1: Docker/K8s 双轨)
+        # 6. Detect container runtime (v0.5.1: Docker/K8s dual-track)
         print("[6/8] Detecting container runtime...")
         from core.identity import RuntimeDetector, K8sBackend
         self.runtime = getattr(self, '_runtime_pref', 'auto')
@@ -308,18 +308,18 @@ class ContainerEscapeMonitor:
         #   iptables — outbound blocking (FORWARD, default, reliable)
         #   xdp      — inbound blocking (NIC ingress, kernel-level)
         #   mixed    — both: XDP inbound + iptables outbound (recommended)
-        # v0.5.2: K8s 模式禁 XDP (docker0 不存在, 且 -s Pod IP 语义不符) → 强制 iptables
-        # v0.5.4: K8s 容器化用 nsenter 进宿主 netns 执行宿主 iptables (真实阻断)
+        # v0.5.2: Disable XDP in K8s mode (docker0 absent, and -s Pod IP semantics mismatch) → force iptables
+        # v0.5.4: K8s containerized mode uses nsenter into host netns for host iptables (real blocking)
         backend = self._get_netblock_backend()
         if self.k8s_mode:
             backend = 'iptables'
         self.netblock_backend = backend
-        # v0.6.3 (ADR-050 顺风车): 阻断规则快照持久化到 logs/ (挂载目录,
-        # 跨容器重建持久) — 启动时 replay() 重放 iptables FORWARD DROP
+        # v0.6.3 (ADR-050): Persist block rule snapshots to logs/ (mounted dir,
+        # persists across container recreation) — replay() restores iptables FORWARD DROP on startup
         netblock_persist = str(script_dir / "logs" / "netblock_rules.json")
         if self.k8s_mode and shutil.which('nsenter'):
             self.netblocker = _NsenterNetBlocker(persist_path=netblock_persist)
-            print("  [NetBlock] K8s 容器化 — nsenter 宿主 iptables (真实阻断)")
+            print("  [NetBlock] K8s containerized — nsenter host iptables (real blocking)")
         elif backend == 'mixed':
             xdp = XDPNetBlocker(iface=self._get_xdp_iface())
             self.netblocker = CompositeNetBlocker(
@@ -327,7 +327,7 @@ class ContainerEscapeMonitor:
         elif backend == 'xdp':
             self.netblocker = XDPNetBlocker(iface=self._get_xdp_iface())
             if not self.netblocker.enabled:
-                print("  [NetBlock] XDP 加载失败，回退 iptables")
+                print("  [NetBlock] XDP load failed, falling back to iptables")
                 self.netblocker = NetBlocker(persist_path=netblock_persist)
         else:
             self.netblocker = NetBlocker(persist_path=netblock_persist)
@@ -335,16 +335,16 @@ class ContainerEscapeMonitor:
 
         # 10. Initialize decision executor (human verdicts → runtime actions)
         if self.k8s_mode:
-            # v0.5.2: K8s responder + executor (检测→响应闭环)
-            print("  [Executor] K8s 模式响应引擎启动 (v0.5.2)")
+            # v0.5.2: K8s responder + executor (detection → response closed loop)
+            print("  [Executor] K8s mode response engine starting (v0.5.2)")
             from responder.k8s_responder import K8sResponseEngine
             from core.k8s_decision_executor import K8sDecisionExecutor
             self.responder = K8sResponseEngine(responses_file)
             self.executor = K8sDecisionExecutor(
                 str(script_dir / "logs" / "decisions.log"))
             self.executor.start()
-            # v0.6.3 (ADR-050 顺风车 2): NetworkPolicy 孤儿清扫 (30s 周期) —
-            # 隔离状态下容器销毁不留残留 deny-all 策略
+            # v0.6.3 (ADR-050): NetworkPolicy orphan sweep (30s interval) —
+            # prevents leftover deny-all policies when isolated containers are destroyed
             self.responder.start_netpol_sweep(interval=30)
         else:
             self.responder = ResponseEngine(responses_file)
@@ -378,8 +378,8 @@ class ContainerEscapeMonitor:
             integrity_mode=_bl_cfg['integrity_mode'],
             key_path=_bl_cfg['key_path'])
         print(f"  [Behavior] enabled: {self.behavior_logger.enabled}"
-              f" | 完整性: {_bl_cfg['integrity_mode']}"
-              f" | 保留: {_bl_cfg['retain_days']} 天")
+              f" | integrity: {_bl_cfg['integrity_mode']}"
+              f" | retain: {_bl_cfg['retain_days']} days")
 
         print("\n========================================")
         print("  eBPF Container Guard v0.6.0")
@@ -392,18 +392,18 @@ class ContainerEscapeMonitor:
     # ================================================================
 
     def _self_container_ids(self) -> set:
-        """guard 自身容器标识, 供自豁免匹配 (防自我触发/自我处置)。
+        """Identify guard's own container IDs for self-exemption (prevent self-trigger/self-response).
 
-        两种运行形态:
-        - K8s (k8s_mode): BPF map 值填 ns/pod (display), 冷启动窗口 resolve
-          可能回落短 ID — 两种形态都匹配。
-        - Docker 单机 (v0.6.1 新增): 自身容器短 ID 多信号识别 —
-          1) /proc/self/mountinfo 的 /var/lib/docker/overlay2/<64hex>
-             (docker v1/v2/rootless 通用)
+        Two runtime modes:
+        - K8s (k8s_mode): BPF map value stores ns/pod (display), cold-start window resolve
+          may fall back to short ID — match both forms.
+        - Docker standalone (v0.6.1): multi-signal self short-ID detection —
+          1) /proc/self/mountinfo: /var/lib/docker/overlay2/<64hex>
+             (works for docker v1/v2/rootless)
           2) /proc/self/cgroup: v1 "/docker/<64hex>" | v2 "docker-<64hex>.scope"
-          3) HOSTNAME == 12-hex 短 ID (常规 docker run)
-          全部信号缺失 → 空集 (降级: 用户可在 monitor.yaml exclude 自身容器,
-          见 README 镜像段)。
+          3) HOSTNAME == 12-hex short ID (standard docker run)
+          All signals missing → empty set (fallback: user can exclude own container in monitor.yaml,
+          see README image section).
         """
         if getattr(self, '_self_ids', None) is not None:
             return self._self_ids
@@ -412,8 +412,8 @@ class ContainerEscapeMonitor:
             try:
                 with open('/proc/self/mountinfo') as f:
                     for line in f:
-                        # overlay2/<id> (镜像层) 或 containers/<id>/ (bind 文件
-                        # resolv.conf/hosts — 标准 docker 行为, v1/v2/rootless 通用)
+                        # overlay2/<id> (image layer) or containers/<id>/ (bind files
+                        # resolv.conf/hosts — standard docker behavior, v1/v2/rootless)
                         m = re.search(
                             r'/var/lib/docker/(?:overlay2|containers)/'
                             r'([0-9a-f]{64})', line)
@@ -445,7 +445,7 @@ class ContainerEscapeMonitor:
                 ns = f.read().strip()
         except OSError:
             pass
-        # hostNetwork 下 HOSTNAME env 是节点名 — 优先 downward API 的 POD_NAME
+        # Under hostNetwork, HOSTNAME env is the node name — prefer downward API POD_NAME
         pod = os.environ.get('POD_NAME') or os.environ.get('HOSTNAME', '')
         if pod:
             ids.add(f"{ns}/{pod}")
@@ -475,12 +475,12 @@ class ContainerEscapeMonitor:
             raw_cid = self.identity.resolve(
                 event.pid, event.cgroup_id, raw_cid)
 
-            # v0.5.5: 秒退进程 resolve 失败标 host — 用 cgroup_id(事件原子值)
-            # 反查容器, 不依赖进程存活 (mount/cat/echo 等瞬间退出的逃逸动作)
+            # v0.5.5: Short-lived process resolve fallback to host — reverse-lookup container
+            # by cgroup_id (atomic event value), independent of process liveness (e.g. mount/cat/echo)
             if raw_cid == 'host':
                 raw_cid = self.identity.resolve_by_cgroup(event.cgroup_id)
 
-            # v0.5.5: 豁免 guard 自身容器 — 不检测不响应 (防自我触发)
+            # v0.5.5: Exempt guard's own container — do not detect or respond (prevent self-triggering)
             if raw_cid in self._self_container_ids():
                 return
 
@@ -534,10 +534,10 @@ class ContainerEscapeMonitor:
 
             # === Tier 1: Rule Engine ===
             matched_rules = self.detector.check_event(event_dict)
-            # v0.6.3 (ADR-050 顺风车 3 形式化): 宿主机进程只进行为日志——
-            # 规则判定仅保留 ptrace_host_init (宿主 ptrace 攻容器是真实
-            # 向量, v0.5.x 既有决策)，其余 host 事件一律不参与判定不告警
-            # (dev-host 噪声: k3s-server/agent/iptables 等宿主活动)。
+            # v0.6.3 (ADR-050): Host processes only go to behavior log —
+            # rule evaluation only keeps ptrace_host_init (host ptrace attacking container is a real
+            # vector, existing v0.5.x decision); all other host events are excluded from evaluation/alerts
+            # (dev-host noise: k3s-server/agent/iptables, etc.).
             if raw_cid == 'host':
                 matched_rules = [r for r in matched_rules
                                  if r.get('attack_vector') == 'ptrace_host_init']
@@ -561,8 +561,8 @@ class ContainerEscapeMonitor:
                         self._print_alert_v2(alert, matrix_result)
 
                         # === Tier 3: AI Judge (async, v0.3.2) ===
-                        # 事件先记录 + 矩阵驱动响应（不阻塞），AI 结果异步
-                        # 回填到 ai_results.log 供面板展示（AI 是顾问不是决策者）
+                        # Log event + matrix-driven response first (non-blocking); AI result is
+                        # asynchronously backfilled to ai_results.log for panel display (AI is advisor, not decider)
                         ai_result = None
                         event_ts = datetime.now().strftime(
                             '%Y-%m-%dT%H:%M:%S.%f')[:-3]
@@ -579,8 +579,8 @@ class ContainerEscapeMonitor:
 
                         # Blocked image → immediate critical alert, queue kill
                         if self.escalation.is_image_blocked(container_image):
-                            print(f"\n🚫 [BLOCKLIST] 镜像已被拉黑: "
-                                  f"{container_image} (容器 {raw_cid})")
+                            print(f"\n🚫 [BLOCKLIST] Image is blocked: "
+                                  f"{container_image} (container {raw_cid})")
                             alert['event']['container_id'] = raw_cid
                             status = self.responder.handle_alert(
                                 alert, forced_action='kill_container',
@@ -593,12 +593,12 @@ class ContainerEscapeMonitor:
                         # Escalation: repeated attacks from same image
                         esc_action = self.escalation.decide(container_image)
                         if esc_action in ('kill_container', 'block_image'):
-                            print(f"\n⏫ [ESCALATION] 镜像 {container_image} "
-                                  f"重复攻击 → {esc_action}")
+                            print(f"\n⏫ [ESCALATION] Image {container_image} "
+                                  f"repeated attacks → {esc_action}")
                             alert['escalation'] = esc_action
                             forced = esc_action
-                            # v0.3.2: AI 异步化，不可逆动作的置信度参考
-                            # 使用矩阵置信度（AI 结果后补，不阻塞）
+                            # v0.3.2: AI is async; irreversible action confidence reference
+                            # uses matrix confidence (AI result backfilled later, non-blocking)
                             conf = matrix_result.final_confidence
                         else:
                             forced = None
@@ -613,7 +613,7 @@ class ContainerEscapeMonitor:
                             if self.netblocker.block(ip, port):
                                 netblocked = True
                                 print(f"🚫 [NETBLOCK] DROP {ip}:{port} "
-                                      f"(C2/反弹Shell阻断, 业务流量保留)")
+                                      f"(C2/reverse shell blocked, business traffic preserved)")
 
                         # === Response (graded automation) ===
                         alert['severity'] = alert.get('severity', 'LOW')
@@ -621,7 +621,7 @@ class ContainerEscapeMonitor:
                             alert, forced_action=forced, ai_confidence=conf)
 
                         # === Event Log ===
-                        # v0.5.5: 优先记录实际执行动作 (responder 回写), 矩阵建议仅兜底
+                        # v0.5.5: Prefer actual executed action (written back by responder); matrix suggestion as fallback
                         self.logger.write(alert, matrix_result,
                                           ai_result,
                                           alert.get('executed_action', action),
@@ -655,49 +655,49 @@ class ContainerEscapeMonitor:
         sev = alert.get('severity', 'HIGH')
         color = BG_RED if sev == 'CRITICAL' else RED
 
-        print(f"\n{color}🚨 安全告警 - {sev} {RESET}")
+        print(f"\n{color}🚨 Security Alert - {sev} {RESET}")
         print(f"{RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{RESET}")
-        print(f"{RED}规则: {alert['rule_name']}{RESET}")
-        print(f"{RED}攻击向量: {alert.get('attack_vector', 'unknown')}{RESET}")
+        print(f"{RED}Rule: {alert['rule_name']}{RESET}")
+        print(f"{RED}Attack Vector: {alert.get('attack_vector', 'unknown')}{RESET}")
         evt = alert.get('event', {})
-        print(f"{RED}容器: {evt.get('container_id', 'unknown')}{RESET}")
-        print(f"{RED}进程: {evt.get('pid')} ({evt.get('comm')}){RESET}")
+        print(f"{RED}Container: {evt.get('container_id', 'unknown')}{RESET}")
+        print(f"{RED}Process: {evt.get('pid')} ({evt.get('comm')}){RESET}")
 
         if 'fstype' in evt:
-            print(f"{RED}文件系统: {evt['fstype']} → {evt.get('target_path', '')}{RESET}")
+            print(f"{RED}Filesystem: {evt['fstype']} → {evt.get('target_path', '')}{RESET}")
         if 'target_pid' in evt:
-            print(f"{RED}Ptrace: {evt.get('request', '?')} → 目标PID:{evt['target_pid']}{RESET}")
+            print(f"{RED}Ptrace: {evt.get('request', '?')} → Target PID:{evt['target_pid']}{RESET}")
         if evt.get('event_type') in ('execve', 'openat') and 'target_path' in evt:
-            print(f"{RED}路径: {evt['target_path']}{RESET}")
+            print(f"{RED}Path: {evt['target_path']}{RESET}")
         if 'daddr' in evt:
             from socket import htons
             ip = evt['daddr']
             port = htons(evt['dport'])
-            print(f"{RED}连接: {(ip>>24)&0xFF}.{(ip>>16)&0xFF}.{(ip>>8)&0xFF}.{ip&0xFF}:{port}{RESET}")
+            print(f"{RED}Connection: {(ip>>24)&0xFF}.{(ip>>16)&0xFF}.{(ip>>8)&0xFF}.{ip&0xFF}:{port}{RESET}")
 
         # Matrix enrichment
-        print(f"{YELLOW}━━━ 行为矩阵分析 ━━━{RESET}")
+        print(f"{YELLOW}━━━ Behavior Matrix Analysis ━━━{RESET}")
         if matrix_result.boosted:
-            print(f"{YELLOW}🔗 组合命中: {matrix_result.combination_narrative}{RESET}")
-        print(f"{YELLOW}关联CVE: {', '.join(alert.get('cve_refs', [])) or 'none'}{RESET}")
-        print(f"{YELLOW}攻击手法: {', '.join(matrix_result.techniques)}{RESET}")
+            print(f"{YELLOW}🔗 Combination hit: {matrix_result.combination_narrative}{RESET}")
+        print(f"{YELLOW}Related CVEs: {', '.join(alert.get('cve_refs', [])) or 'none'}{RESET}")
+        print(f"{YELLOW}Techniques: {', '.join(matrix_result.techniques)}{RESET}")
         conf = matrix_result.final_confidence
         conf_color = BG_RED if conf > 85 else (RED if conf > 60 else CYAN)
-        print(f"{YELLOW}置信度: {conf_color}{conf}%{RESET} "
-              f"{'🔴 自动响应' if conf > 85 else '🟡 AI研判' if conf >= 60 else '🔵 仅记录'}")
+        print(f"{YELLOW}Confidence: {conf_color}{conf}%{RESET} "
+              f"{'🔴 Auto-Response' if conf > 85 else '🟡 AI Analysis' if conf >= 60 else '🔵 Log Only'}")
         print(f"{color}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{RESET}\n")
 
     def _print_ai_report(self, ai_result):
         """Print the AI analysis report."""
         CYAN = '\033[96m'; RESET = '\033[0m'; GREEN = '\033[92m'
-        print(f"{CYAN}🤖 AI 研判报告:{RESET}")
-        print(f"{CYAN}   判定: {'✅ 攻击' if ai_result.is_attack else '⚠️ 误报'}{RESET}")
-        print(f"{CYAN}   手法: {ai_result.technique}{RESET}")
-        print(f"{CYAN}   置信度: {ai_result.confidence}%{RESET}")
-        print(f"{CYAN}   分析: {ai_result.report}{RESET}")
-        print(f"{CYAN}   建议: {ai_result.suggested_action}{RESET}")
+        print(f"{CYAN}🤖 AI Analysis Report:{RESET}")
+        print(f"{CYAN}   Verdict: {'✅ Attack' if ai_result.is_attack else '⚠️ False Positive'}{RESET}")
+        print(f"{CYAN}   Technique: {ai_result.technique}{RESET}")
+        print(f"{CYAN}   Confidence: {ai_result.confidence}%{RESET}")
+        print(f"{CYAN}   Analysis: {ai_result.report}{RESET}")
+        print(f"{CYAN}   Suggestion: {ai_result.suggested_action}{RESET}")
         if ai_result.suggested_rule:
-            print(f"{GREEN}   🔧 AI 建议新增规则: {ai_result.suggested_rule.get('name', '')}{RESET}")
+            print(f"{GREEN}   🔧 AI suggested new rule: {ai_result.suggested_rule.get('name', '')}{RESET}")
         print()
 
     def _print_verbose(self, event_dict):
@@ -745,17 +745,17 @@ class ContainerEscapeMonitor:
         return self._get_behavior_log_config()['enabled']
 
     def _get_behavior_log_config(self) -> dict:
-        """行为日志配置 (v2 取证改造): 开关 / 保留期 / 完整性模式。
+        """Behavior log config (v2 forensics): toggle / retention / integrity mode.
 
-        monitor.yaml 键:
+        monitor.yaml keys:
             behavior_log: true
-            behavior_log_integrity: hash | hmac   (hmac 需 behavior_log_hmac_key)
+            behavior_log_integrity: hash | hmac   (hmac requires behavior_log_hmac_key)
             behavior_log_hmac_key: /etc/ebpf-guard/chain.key
-            behavior_log_retain_days: 7           (普通保留)
-            behavior_log_retain_days_forensic: 90 (取证模式保留)
+            behavior_log_retain_days: 7           (standard retention)
+            behavior_log_retain_days_forensic: 90 (forensic mode retention)
 
-        取证模式 = integrity=hmac 时自动启用延长保留；也可显式用
-        behavior_log_retain_days 覆盖。
+        Forensic mode = automatically enables extended retention when integrity=hmac;
+        can also be explicitly overridden via behavior_log_retain_days.
         """
         try:
             import yaml
@@ -801,7 +801,7 @@ class ContainerEscapeMonitor:
                 if self._ai_cfg_path.exists():
                     mtime = self._ai_cfg_path.stat().st_mtime
                     if mtime != self._ai_cfg_mtime:
-                        print("[AI] ⚡ 检测到 AI 配置变化，热加载中...")
+                        print("[AI] ⚡ AI configuration change detected, hot-reloading...")
                         self.ai.reload()
                         self._ai_cfg_mtime = mtime
             except Exception as e:
@@ -819,7 +819,7 @@ class ContainerEscapeMonitor:
                 if self._rules_path.exists():
                     mtime = self._rules_path.stat().st_mtime
                     if mtime != self._rules_mtime:
-                        print("[Detector] ⚡ 检测到规则文件变化，热加载中...")
+                        print("[Detector] ⚡ Rules file change detected, hot-reloading...")
                         self.detector.reload()
                         self._rules_mtime = mtime
             except Exception as e:
@@ -830,7 +830,7 @@ class ContainerEscapeMonitor:
     # ================================================================
 
     def _shutdown(self):
-        """干净退出 (v0.4.3 systemd): 幂等清理全部资源"""
+        """Clean shutdown (v0.4.3 systemd): idempotently clean up all resources"""
         if getattr(self, '_shutdown_done', False):
             return
         self._shutdown_done = True
@@ -840,8 +840,8 @@ class ContainerEscapeMonitor:
             self.ai.stop()
         except Exception:
             pass
-        # XDP pin 不随进程退出自动 detach (bpftool prog load + net attach pinned),
-        # 必须显式清理; iptables 阻断无自愈调用方 (cleanup_expired), 停机主动 unblock
+        # XDP pin does not auto-detach on process exit (bpftool prog load + net attach pinned),
+        # must be explicitly cleaned up; iptables blocks have no self-healing caller (cleanup_expired), so unblock on stop
         try:
             if hasattr(self.netblocker, 'detach'):
                 self.netblocker.detach()
@@ -853,7 +853,7 @@ class ContainerEscapeMonitor:
             self.bpf.close()
         except Exception:
             pass
-        # v0.4.4: flush 行为日志缓冲 (防止退出丢最后 2s 事件)
+        # v0.4.4: flush behavior log buffer (prevent losing last 2s of events on exit)
         try:
             self.behavior_logger.flush()
         except Exception:
@@ -866,8 +866,8 @@ class ContainerEscapeMonitor:
         try:
             while True:
                 self.bpf.ring_buffer_poll()
-                # v0.5.5: 缩短休眠 — 突发下 ring 堆积窗口从 ~200ms 降到 ~70ms,
-                # 减少 bpf_ringbuf reserve 失败丢事件 (privileged_exec 触发链曾丢)
+                # v0.5.5: Shorter sleep — reduces ring accumulation window under bursts from ~200ms to ~70ms,
+                # reducing bpf_ringbuf reserve failures and dropped events (privileged_exec chain used to drop)
                 time.sleep(0.02)
         except KeyboardInterrupt:
             print("\n[i] Shutting down...")
@@ -921,16 +921,16 @@ def main():
         print(f"❌ Error: Responses file not found: {responses_path}")
         sys.exit(1)
 
-    # v0.5.0: 单实例锁 — 防双启动 (run.sh/systemd/DaemonSet 统一互斥)
-    # 抢锁失败以 exit 0 退出 (不触发 systemd Restart=on-failure 死循环);
-    # 锁文件持锁运行, 进程退出自动释放 (flock 语义)。
+    # v0.5.0: Single-instance lock — prevent dual startup (unified mutual exclusion across run.sh/systemd/DaemonSet)
+    # Exit 0 on lock failure (avoid systemd Restart=on-failure infinite loop);
+    # lock file held while running, automatically released on exit (flock semantics).
     import fcntl
     lock_path = Path("/var/run/ebpf-guard.pid")
     lock_fd = open(lock_path, 'w')
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        print(f"❌ 另一实例已在运行 ({lock_path} 被锁) — 拒绝启动")
+        print(f"❌ Another instance is already running ({lock_path} is locked) — refusing to start")
         sys.exit(0)
     lock_fd.write(f"{os.getpid()}\n")
     lock_fd.flush()
@@ -943,8 +943,8 @@ def main():
         runtime=args.runtime,
     )
 
-    # v0.4.3 systemd: SIGTERM → 复用 KeyboardInterrupt 清理路径
-    # (systemd stop 默认发 SIGTERM; raise_signal 复用既有 except 分支)
+    # v0.4.3 systemd: SIGTERM → reuse KeyboardInterrupt cleanup path
+    # (systemd stop sends SIGTERM by default; raise_signal reuses existing except branch)
     import signal
     signal.signal(signal.SIGTERM,
                   lambda sig, frm: signal.raise_signal(signal.SIGINT))

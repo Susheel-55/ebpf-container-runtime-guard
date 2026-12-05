@@ -1,19 +1,20 @@
-# ⚠️ DEPRECATED — 旧 Streamlit 面板 (v0.5.6 起停用)
+# ⚠️ DEPRECATED — Legacy Streamlit Dashboard (deprecated since v0.5.6)
 
-本目录是 v0.3.x 的 Streamlit 面板，v0.5.6 已迁移为 **FastAPI + Vue3**
-（见 `server/`）。保留仅用于回滚对照，计划删除（清理前请先完成
-认证模块搬迁，见下）。
+This directory holds the v0.3.x Streamlit dashboard, which was migrated to **FastAPI + Vue3**
+in v0.5.6 (see `server/`). Kept only for rollback comparison and planned for removal
+(complete auth module migration before cleanup, see below).
 
-- 新面板: `make panel` / `./run.sh --ui` → http://localhost:8000
-- 旧面板启动: `streamlit run dashboard/app.py` (仅回滚/对照用)
+- New panel: `make panel` / `./run.sh --ui` → http://localhost:8000
+- Legacy dashboard: `streamlit run dashboard/app.py` (rollback/comparison only)
 
-**v0.6.4 架构调整**：认证权威源已上移至 `server/auth.py`
-（AuthManager / TokenManager / ROLE_RANK，无 streamlit 依赖）。
-本目录 `auth.py` 现为 re-export 兼容垫片，`server/` 不再依赖本目录，
-删除本目录前只需同步更新 `tests/unit/test_api_auth.py`、
-`tests/unit/test_dashboard_utils.py` 的 import 路径即可。
+**v0.6.4 Architecture Update**: The authoritative auth module has moved to `server/auth.py`
+(`AuthManager` / `TokenManager` / `ROLE_RANK`, no streamlit dependency).
+`auth.py` in this directory is now a re-export compatibility shim; `server/` no longer
+depends on this directory. Before removing this directory, simply update the import paths in
+`tests/unit/test_api_auth.py` and `tests/unit/test_dashboard_utils.py`.
 
-**已知问题（迁移已修复）**：本目录 `common.py` 读取项目根 `events.log`
-等路径，与 main.py 自 v0.5.2 起写入的 `logs/` 子目录不一致——旧面板
-实际读不到事件日志。新 `server/common.py` 已统一，并支持
-`GUARD_LOGS_DIR` 环境变量指向 k8s 容器化 guard 的日志目录。
+**Known Issue (Fixed in Migration)**: `common.py` in this directory reads `events.log` and
+other files from the project root, which does not match the `logs/` subdirectory written by
+`main.py` since v0.5.2 — so the legacy dashboard cannot read event logs. The new
+`server/common.py` unifies this and supports the `GUARD_LOGS_DIR` environment variable for
+containerized guard logs in K8s.

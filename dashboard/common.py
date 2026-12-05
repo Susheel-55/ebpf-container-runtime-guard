@@ -6,7 +6,7 @@ Shared data loading / actions for all dashboard pages.
 
 #!/usr/bin/env python3
 """
-eBPF Container Guard — 安全监控面板 (v0.3.6)
+eBPF Container Guard — Security Monitoring Dashboard (v0.3.6)
 
 Streamlit dashboard reading events.log (JSONL) written by main.py.
 
@@ -61,7 +61,7 @@ def load_events() -> pd.DataFrame:
             df['timestamp'] = pd.to_datetime(df['timestamp'], errors='coerce')
         return df
     except Exception as e:
-        st.error(f"events.log 读取失败: {e}")
+        st.error(f"Failed to read events.log: {e}")
         return pd.DataFrame()
 
 
@@ -124,14 +124,14 @@ RULES_PATH = SCRIPT_DIR / "config" / "rules.yaml"
 RULES_AUDIT_LOG = SCRIPT_DIR / "rules_audit.log"
 AI_CONFIG_PATH = SCRIPT_DIR / "config" / "ai_config.yaml"
 
-# 规则表单操作符 (v0.4.0), 与 rule_schema.OPS 对应
+# Rule form operators (v0.4.0), corresponds to rule_schema.OPS
 CONDITION_OPS = ["==", "neq", "startswith", "endswith", "contains", "glob"]
 
 
 def parse_condition_rows(rows) -> list:
-    """表单条件行 → condition 节点列表 (v0.4.0)。
+    """Form condition rows → condition node list (v0.4.0).
 
-    每行 (field, op, value): 空行跳过; 值含逗号 = OR 列表; == 为精确匹配。
+    Each row (field, op, value): skip empty rows; comma-separated values = OR list; == is exact match.
     """
     nodes = []
     for field, op, value in rows:
@@ -152,8 +152,8 @@ def append_rule_to_yaml(rule: dict, source: str = "ai_suggestion") -> bool:
     Guard's hot-reload watcher (v0.3.3) picks it up within 3s.
     Every change is recorded to rules_audit.log (audit trail).
 
-    v0.4.0: 入库前 normalize (兼容旧式扁平 condition) + schema 校验,
-    非法规则拒绝入库, 避免坏规则杀掉整个热加载。
+    v0.4.0: Normalize before saving (compatible with legacy flat conditions) + schema validation;
+    reject invalid rules to avoid breaking hot-reload.
     """
     try:
         src_dir = str(SCRIPT_DIR / "src")
@@ -163,19 +163,18 @@ def append_rule_to_yaml(rule: dict, source: str = "ai_suggestion") -> bool:
 
         norm, err = normalize_ai_rule(rule)
         if err is not None:
-            st.error(f"规则 schema 非法: {err}")
+            st.error(f"Invalid rule schema: {err}")
             return False
         try:
             validate_rule(norm)
         except ValueError as e:
-            st.error(f"规则校验失败: {e}")
+            st.error(f"Rule validation failed: {e}")
             return False
         rule = norm
 
         import yaml
-        # v0.6.5: 与 server/common.py 一致 — 全量 read-modify-dump 重写,
-        # 避免行尾 append "  -" 在已重写为列0风格的文件里被解析成
-        # 上一规则的嵌套块 → YAML 断裂 (两张面板共用同一 rules.yaml)。
+        # v0.6.5: Consistent with server/common.py — full read-modify-dump rewrite
+        # to avoid trailing append "  -" being parsed as nested under previous rule.
         import os as _os
         import tempfile as _tmp
         data = yaml.safe_load(open(RULES_PATH).read()) or {}
@@ -193,7 +192,7 @@ def append_rule_to_yaml(rule: dict, source: str = "ai_suggestion") -> bool:
                        source, rule)
         return True
     except Exception as e:
-        st.error(f"规则写入失败: {e}")
+        st.error(f"Failed to write rule: {e}")
         return False
 
 
@@ -248,9 +247,9 @@ def record_decision(container_id: str, decision: str, event_count: int = 1,
                     scope: str = "container"):
     """Append a verdict to decisions.log, then refresh.
 
-    判决粒度 = 容器（决策记录 #14）：处置动作作用于容器，
-    该容器的全部待判决事件联动标记。
-    scope: 'container'（容器判决）或 'suggested_rule'（AI 建议规则审核）
+    Decision granularity = container (Decision #14): response actions target the container,
+    marking all pending events for that container together.
+    scope: 'container' (container verdict) or 'suggested_rule' (AI suggested rule review)
     """
     entry = {
         'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S'),
@@ -261,16 +260,16 @@ def record_decision(container_id: str, decision: str, event_count: int = 1,
     }
     with open(DECISIONS_LOG, 'a') as f:
         f.write(json.dumps(entry, ensure_ascii=False) + '\n')
-    # 清除缓存，确保 rerun 后立刻读到新判决
+    # Clear cache so rerun immediately reads the new decision
     load_decisions.clear()
 
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_container_profile(container_id: str) -> dict:
-    """查询容器元数据（镜像/特权/创建时间/端口/状态）。
+    """Query container metadata (image/privileged/created/ports/status).
 
-    供人工判决参考 — 判断事件是否为真实攻击的证据之一。
-    容器已删除时返回 None。
+    Reference for human review — evidence to judge whether an event is a true attack.
+    Returns None if the container has been removed.
     """
     try:
         client = docker.from_env()
@@ -278,7 +277,7 @@ def get_container_profile(container_id: str) -> dict:
         ports = c.attrs['NetworkSettings'].get('Ports') or {}
         port_str = ", ".join(
             f"{k}->{v[0]['HostPort']}" for k, v in ports.items() if v
-        ) if ports else "无"
+        ) if ports else "None"
         return {
             'name': c.name,
             'image': c.image.tags[0] if c.image.tags

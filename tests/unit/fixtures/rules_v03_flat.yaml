@@ -3,11 +3,11 @@
 
 rules:
   # ============================================================
-  # mount 探针 — 文件系统挂载攻击
+  # mount probe — filesystem mount attacks
   # ============================================================
 
   - name: "procfs_mount_escape"
-    description: "检测容器内挂载宿主机 procfs 文件系统"
+    description: "Detect mounting host procfs filesystem inside container"
     attack_vector: "procfs_mount"
     severity: "CRITICAL"
     condition:
@@ -29,7 +29,7 @@ rules:
     action: "alert_and_log"
 
   - name: "docker_socket_mount"
-    description: "检测容器内挂载 Docker socket（容器逃逸前置步骤）"
+    description: "Detect mounting Docker socket inside container (container escape prerequisite)"
     attack_vector: "docker_socket_mount"
     severity: "CRITICAL"
     condition:
@@ -42,11 +42,11 @@ rules:
     action: "alert_and_log"
 
   # ============================================================
-  # ptrace 探针 — 进程注入攻击
+  # ptrace probe — process injection attacks
   # ============================================================
 
   - name: "ptrace_host_init"
-    description: "检测容器内 ptrace 宿主机 1 号进程(systemd/init)"
+    description: "Detect ptrace on host PID 1 (systemd/init) from inside container"
     attack_vector: "ptrace_host_init"
     severity: "HIGH"
     condition:
@@ -58,11 +58,11 @@ rules:
     action: "alert_and_log"
 
   # ============================================================
-  # execve 探针 — 程序执行攻击
+  # execve probe — program execution attacks
   # ============================================================
 
   - name: "nsenter_escape"
-    description: "检测容器内执行 nsenter 尝试逃逸到宿主机命名空间"
+    description: "Detect executing nsenter inside container to escape to host namespaces"
     attack_vector: "nsenter_escape"
     severity: "CRITICAL"
     condition:
@@ -77,7 +77,7 @@ rules:
     action: "alert_and_log"
 
   - name: "privileged_exec"
-    description: "检测低权限容器进程执行 shell（疑似提权后操作）"
+    description: "Detect low-privilege container process executing a shell (suspected post-escalation activity)"
     attack_vector: "privileged_exec"
     severity: "CRITICAL"
     condition:
@@ -98,11 +98,11 @@ rules:
     action: "alert_and_log"
 
   # ============================================================
-  # connect 探针 — 网络攻击
+  # connect probe — network attacks
   # ============================================================
 
   - name: "reverse_shell"
-    description: "检测容器内反向 Shell 连接（非标端口对外连接）"
+    description: "Detect reverse shell connection inside container (outbound connection on non-standard port)"
     attack_vector: "reverse_shell"
     severity: "HIGH"
     condition:
@@ -118,11 +118,11 @@ rules:
     action: "alert_and_log"
 
   # ============================================================
-  # execve 探针 — 可疑网络工具执行（v0.3.11）
+  # execve probe — suspicious network tool execution (v0.3.11)
   # ============================================================
 
   - name: "execve_network_tools"
-    description: "检测容器内执行网络工具（curl/wget/nc）疑似下载恶意载荷或反弹连接"
+    description: "Detect network tool execution inside container (curl/wget/nc), suspected payload download or reverse connection"
     attack_vector: "network_tool_exec"
     severity: "MEDIUM"
     condition:
@@ -137,11 +137,11 @@ rules:
     action: "alert_and_log"
 
   # ============================================================
-  # mount 探针 — cgroup 挂载（v0.3.11）
+  # mount probe — cgroup mount (v0.3.11)
   # ============================================================
 
   - name: "mount_cgroup"
-    description: "检测容器内挂载 cgroup 文件系统（cgroup release_agent 逃逸前置）"
+    description: "Detect mounting cgroup filesystem inside container (cgroup release_agent escape prerequisite)"
     attack_vector: "cgroup_mount"
     severity: "HIGH"
     condition:
@@ -158,11 +158,11 @@ rules:
     action: "alert_and_log"
 
   # ============================================================
-  # openat 探针 — 敏感文件访问
+  # openat probe — sensitive file access
   # ============================================================
 
   - name: "sensitive_file_access"
-    description: "检测容器内读取宿主机敏感文件（shadow/kcore/docker.sock）"
+    description: "Detect reading host sensitive files from inside container (shadow/kcore/docker.sock)"
     attack_vector: "sensitive_file_access"
     severity: "HIGH"
     condition:
@@ -188,7 +188,7 @@ rules:
     action: "alert_and_log"
 
   - name: "host_directory_access"
-    description: "检测容器内访问宿主机挂载目录（/host_*）"
+    description: "Detect accessing host-mounted directories inside container (/host_*)"
     attack_vector: "host_directory_access"
     severity: "HIGH"
     condition:

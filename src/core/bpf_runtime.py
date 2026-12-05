@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""BpfRuntime — BCC 兼容门面 (v0.4.1, CO-RE 迁移)
+"""BpfRuntime — BCC-compatible facade (v0.4.1, CO-RE migration)
 
-main.py / identity.py 原 BCC 用法:
-  bpf = BPF(src_file=...)          →  BpfRuntime(obj_path)
-  bpf['events'].event(data)        →  MapView.event(data)   (解析 ctypes 结构)
-  bpf['events'].open_ring_buffer(cb) → MapView.open_ring_buffer(cb)
-  bpf.ring_buffer_poll()           →  BpfRuntime.ring_buffer_poll()
-  bpf['container_map'].Leaf        →  MapView.Leaf (ctypes 值类型)
-  bpf['container_map'][key] = val  →  __setitem__
-  bpf['container_map'].keys()/get()/del → 迭代/读/删
+Original BCC usage in main.py / identity.py:
+  bpf = BPF(src_file=...)          ->  BpfRuntime(obj_path)
+  bpf['events'].event(data)        ->  MapView.event(data)   (parse ctypes struct)
+  bpf['events'].open_ring_buffer(cb) -> MapView.open_ring_buffer(cb)
+  bpf.ring_buffer_poll()           ->  BpfRuntime.ring_buffer_poll()
+  bpf['container_map'].Leaf        ->  MapView.Leaf (ctypes value type)
+  bpf['container_map'][key] = val  ->  __setitem__
+  bpf['container_map'].keys()/get()/del -> iterate/read/delete
 
-全部由 core.libbpf (ctypes 封装 libbpf.so.1) 实现, 零 BCC 依赖。
+All implemented via core.libbpf (ctypes wrapping libbpf.so.1), zero BCC dependency.
 """
 
 import ctypes
@@ -26,7 +26,7 @@ from core.libbpf import (BpfObject, RingBuffer, LibbpfError,  # noqa: E402
 
 
 # ================================================================
-# 事件结构 (与 src/ebpf/escape-detect.bpf.c 逐字节一致)
+# Event struct (byte-for-byte identical to src/ebpf/escape-detect.bpf.c)
 # ================================================================
 class Event(ctypes.Structure):
     _fields_ = [
@@ -42,7 +42,7 @@ class Event(ctypes.Structure):
         ("request_raw", ctypes.c_uint64),
         ("daddr", ctypes.c_uint32),
         ("dport", ctypes.c_uint16),
-        # v0.4.2: 尾部追加 (capset/openat 专用)
+        # v0.4.2: appended at tail (capset/openat only)
         ("cap_effective", ctypes.c_uint32),
         ("cap_permitted", ctypes.c_uint32),
         ("open_flags", ctypes.c_uint32),
@@ -70,7 +70,7 @@ _LEAF_TYPES = {
     "block_port_map": ctypes.c_uint32,
 }
 
-# 与 escape-detect.bpf.c 的 SEC 段一一对应
+# Corresponds 1-to-1 with SEC sections in escape-detect.bpf.c
 _TRACEPOINTS = [
     ("tracepoint__syscalls__sys_enter_mount", "syscalls", "sys_enter_mount"),
     ("tracepoint__syscalls__sys_enter_ptrace", "syscalls", "sys_enter_ptrace"),
@@ -82,7 +82,7 @@ _TRACEPOINTS = [
 
 
 class MapView:
-    """BCC 风格 map 访问 (key/value 均为 ctypes 对象)。"""
+    """BCC-style map access (both key and value are ctypes objects)."""
 
     def __init__(self, name, bpf_map, leaf_type):
         self._name = name
@@ -97,27 +97,27 @@ class MapView:
     def __getitem__(self, key):
         value = self._leaf_type()
         if not self._map.lookup(key, value):
-            raise KeyError(f"{self._name}[{key}] 不存在")
+            raise KeyError(f"{self._name}[{key}] does not exist")
         return value
 
     def __setitem__(self, key, value):
         if not self._map.update(key, value):
-            raise RuntimeError(f"{self._name}[{key}] 更新失败")
+            raise RuntimeError(f"{self._name}[{key}] update failed")
 
     def __delitem__(self, key):
         self._map.delete(key)
 
     def get(self, key):
-        """BCC 兼容: 不存在返回 None"""
+        """BCC-compatible: return None if absent"""
         value = self._leaf_type()
         return value if self._map.lookup(key, value) else None
 
     def keys(self):
-        """BCC 兼容: container_map 的 key 类型固定 u32"""
+        """BCC-compatible: container_map key type is fixed to u32"""
         return self._map.keys(ctypes.c_uint32)
 
     def event(self, data):
-        """解析 ringbuf 事件数据 (bytes 或指针) → Event 结构"""
+        """Parse ringbuf event data (bytes or pointer) -> Event struct"""
         if isinstance(data, (bytes, bytearray)):
             buf = bytes(data)
         else:
@@ -127,7 +127,7 @@ class MapView:
         return ev
 
     def open_ring_buffer(self, callback):
-        """BCC 兼容: callback(cpu, data, size) — data 传 bytes"""
+        """BCC-compatible: callback(cpu, data, size) — data passed as bytes"""
         def _handler(raw):
             callback(0, raw, len(raw))
         self._ringbuf = RingBuffer(self._map.fd, _handler)
@@ -137,12 +137,12 @@ class MapView:
 
 
 class BpfRuntime:
-    """加载 .bpf.o + attach tracepoints/maps/ringbuf/XDP 访问。"""
+    """Load .bpf.o + attach tracepoints/maps/ringbuf/XDP access."""
 
     def __init__(self, obj_path=None, auto_build=True, attach_tracepoints=True):
         obj_path = obj_path or str(ROOT / ".build" / "escape-detect.bpf.o")
         if auto_build and not Path(obj_path).exists():
-            print("[BpfRuntime] .bpf.o 缺失, 执行 make build...")
+            print("[BpfRuntime] .bpf.o missing, running make build...")
             subprocess.run(["make", "build"], cwd=str(ROOT), check=True)
         self._obj_path = str(obj_path)
         self._obj = BpfObject(obj_path)
@@ -151,9 +151,9 @@ class BpfRuntime:
                 self._obj.attach_tracepoint(prog_name, cat, tp)
         self._views = {}
         self._xdp_iface = None
-        # 预创建主探针对象 map view — ring_buffer_poll 回调中首次访问
-        # 会触发 __getitem__ 修改 _views, 迭代时崩溃 (v0.4.2 修复)。
-        # XDP 对象无 events/container_map, 缺失则跳过 (容错)。
+        # Pre-create main probe object map views — first access inside ring_buffer_poll
+        # callback triggers __getitem__ modifying _views, causing crash during iteration (fixed in v0.4.2).
+        # XDP objects have no events/container_map; skip if missing (fault-tolerant).
         for name in ("events", "container_map"):
             try:
                 self[name]
@@ -161,11 +161,11 @@ class BpfRuntime:
                 pass
 
     def attach_xdp(self, iface, prog_name="xdp_block"):
-        """attach XDP 程序到网卡 (bpftool, generic 模式 — 虚拟网卡只支持 skb 模式)。
+        """Attach XDP program to NIC (bpftool, generic mode — virtual NICs only support skb mode).
 
-        libbpf 1.8 的 bpf_xdp_attach 无 flags 参数, 只支持 native XDP,
-        对 docker0 等 bridge 网卡必然失败; bpftool 的 net attach 自动
-        走 generic。返回 True/False (失败不抛, 调用方回退 iptables)。
+        libbpf 1.8's bpf_xdp_attach has no flags parameter and only supports native XDP,
+        which inevitably fails on bridge NICs like docker0; bpftool net attach automatically
+        uses generic mode. Returns True/False (does not raise on failure; caller falls back to iptables).
         """
         try:
             obj_path = self._obj_path
@@ -179,11 +179,11 @@ class BpfRuntime:
             self._xdp_iface = (iface, pin)
             return True
         except Exception as e:
-            print(f"  [!] XDP attach {iface} 失败: {e}", file=sys.stderr)
+            print(f"  [!] XDP attach {iface} failed: {e}", file=sys.stderr)
             return False
 
     def remove_xdp(self):
-        """detach XDP 程序 (bpftool)"""
+        """Detach XDP program (bpftool)"""
         if self._xdp_iface:
             iface, pin = self._xdp_iface
             subprocess.run(["bpftool", "net", "detach", "xdp", "dev", iface],
@@ -196,13 +196,13 @@ class BpfRuntime:
             bpf_map = self._obj.map(name)
             leaf = _LEAF_TYPES.get(name)
             if leaf is None:
-                raise LibbpfError(f"未知 map {name} (缺 Leaf 类型注册)")
+                raise LibbpfError(f"Unknown map {name} (missing Leaf type registration)")
             self._views[name] = MapView(name, bpf_map, leaf)
         return self._views[name]
 
     def ring_buffer_poll(self, timeout_ms=100):
         n = 0
-        for view in list(self._views.values()):  # 快照防回调中新增 view
+        for view in list(self._views.values()):  # Snapshot to guard against new views added in callback
             n += view.poll(timeout_ms)
         return n
 
@@ -216,7 +216,7 @@ class BpfRuntime:
 
 
 def _ifindex(iface: str) -> int:
-    """网卡名 → ifindex (SIOCGIFINDEX)"""
+    """NIC name -> ifindex (SIOCGIFINDEX)"""
     import fcntl
     import socket
     import struct

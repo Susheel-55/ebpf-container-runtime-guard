@@ -1,153 +1,148 @@
-# 3 VM 多节点演示环境搭建指南（v0.5.7）
+# 3-VM Multi-Node Demo Environment Setup Guide (v0.5.7)
 
-本指南搭建 3 台虚拟机（Debian / Ubuntu / Kali）组成的**多节点 k3s 集群**，
-用于演示 eBPF Container Guard 的**容器化部署跑在任何环境**能力：
-- manager 节点运行 guard DaemonSet（自动铺满所有节点）
-- Kali 作为攻击者在宿主机发起攻击 → 跨节点产生告警
-- 资产管理页面按**节点/物理机**展示资产分组
+This guide sets up a **multi-node k3s cluster** composed of 3 virtual machines (Debian / Ubuntu / Kali) to demonstrate eBPF Container Guard's **"containerized deployment running in any environment"** capability:
+- The manager node runs the guard DaemonSet (automatically scheduled across all nodes)
+- Kali acts as an attacker launching attacks on a host → generating cross-node alerts
+- The Asset Management page displays asset groups **by node / physical machine**
 
-## 1. 3 台 VM 准备
+## 1. Preparing the 3 VMs
 
-| VM | 系统 | 角色 | IP（示例） |
-|----|------|------|-----------|
-| vm1 | Debian 12 | k3s manager（control-plane）| 192.168.56.11 |
+| VM | OS | Role | IP (example) |
+|----|----|------|--------------|
+| vm1 | Debian 12 | k3s manager (control-plane) | 192.168.56.11 |
 | vm2 | Ubuntu 22.04 | k3s worker | 192.168.56.12 |
-| vm3 | Kali Linux | k3s worker + 攻击者 | 192.168.56.13 |
+| vm3 | Kali Linux | k3s worker + attacker | 192.168.56.13 |
 
-每台 VM 要求：
-- 2 CPU / 2GB 内存 / 20GB 磁盘（k3s 轻量，够用）
-- 网络互通（VMware NAT 或 host-only 网段）
-- 能访问外网（装 k3s + 拉镜像；内网环境可离线导入，见第 4 节）
+Requirements per VM:
+- 2 CPU / 2GB RAM / 20GB disk (k3s is lightweight; this is sufficient)
+- Network connectivity between VMs (VMware NAT or host-only subnet)
+- Internet access (to install k3s + pull images; offline import is possible in air-gapped environments, see Section 4)
 
-## 2. k3s 多节点集群
+## 2. k3s Multi-Node Cluster
 
-### manager 节点（vm1）
+### Manager Node (vm1)
 
 ```bash
 curl -sfL https://get.k3s.io | sh -
-# 拿 join 信息
+# Retrieve join credentials
 sudo cat /var/lib/rancher/k3s/server/node-token
 sudo cat /etc/rancher/k3s/k3s.yaml
 ```
 
-### worker 节点（vm2 / vm3）
+### Worker Nodes (vm2 / vm3)
 
 ```bash
-# TOKEN = manager 的 node-token; SERVER = https://192.168.56.11:6443
+# TOKEN = manager's node-token; SERVER = https://192.168.56.11:6443
 curl -sfL https://get.k3s.io | K3S_URL="$SERVER" K3S_TOKEN="$TOKEN" sh -
 ```
 
-### 验证
+### Verification
 
 ```bash
-# manager 上
+# On manager
 kubectl get nodes
-# 期望 3 个节点 Ready (vm1 control-plane, vm2/vm3 worker)
-kubectl get pods -A   # coredns/traefik/metrics-server 等系统组件
+# Expect 3 Ready nodes (vm1 control-plane, vm2/vm3 worker)
+kubectl get pods -A   # coredns/traefik/metrics-server and other system components
 ```
 
-## 3. 部署 guard（DaemonSet）
+## 3. Deploying Guard (DaemonSet)
 
-### 构建镜像（任一台有 docker 的机器）
+### Build the Image (on any machine with Docker)
 
 ```bash
 cd ebpf-container-guard
-make build                    # 编译 CO-RE eBPF 对象
+make build                    # Compile CO-RE eBPF objects
 docker build --network host -f deploy/Dockerfile.guard -t ebpf-guard:v0.5.7 .
 ```
 
-### 导入镜像到每个节点
+### Import Image to Each Node
 
-k3s 用 containerd，每台节点都要有镜像：
+k3s uses containerd, so every node needs the image:
 
 ```bash
-# 方法 A: 每节点手动导入
+# Method A: Manual import per node
 docker save ebpf-guard:v0.5.7 -o /tmp/guard.tar
 scp /tmp/guard.tar vm1:/tmp/ && ssh vm1 'sudo k3s ctr images import /tmp/guard.tar'
-# 重复到 vm2/vm3
+# Repeat for vm2/vm3
 
-# 方法 B: 私有 registry (镜像多时推荐)
+# Method B: Private registry (recommended when there are many images)
 docker tag ebpf-guard:v0.5.7 registry.local:5000/ebpf-guard:v0.5.7 && docker push ...
-# 各节点 k3s 配置 containerd 信任该 registry (或 /etc/rancher/k3s/registries.yaml)
+# Configure containerd on each k3s node to trust the registry (or /etc/rancher/k3s/registries.yaml)
 ```
 
-### 部署清单
+### Apply Deployment Manifests
 
 ```bash
-# manager 上, 先配 kubeconfig
+# On manager, configure kubeconfig first
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 kubectl apply -f deploy/k8s/
 ```
 
-- **configmap.yaml**：规则/响应/监控配置 + AI 配置模板
-- **rbac.yaml**：ServiceAccount + ClusterRole（pods 读删等）
-- **daemonset.yaml**：guard 容器（hostPID + hostNetwork + privileged + /sys 挂载）
-  - 注意：daemonset 里 image tag 需改为 `ebpf-guard:v0.5.7`（默认是开发 tag）
-- **Secret（AI key，可选）**：
+- **configmap.yaml**: Rules/responses/monitoring configs + AI config template
+- **rbac.yaml**: ServiceAccount + ClusterRole (read/delete pods, etc.)
+- **daemonset.yaml**: Guard container (`hostPID` + `hostNetwork` + `privileged` + `/sys` mount)
+  - Note: Update the image tag in daemonset to `ebpf-guard:v0.5.7` (defaults to dev tag)
+- **Secret (AI key, optional)**:
   ```bash
   kubectl create secret generic ebpf-guard-ai \
-    --from-literal=api_key="sk-你的DeepSeekKey" -n kube-system
-  # daemonset 已配 secretKeyRef 注入 AI_API_KEY
+    --from-literal=api_key="sk-your-DeepSeek-Key" -n kube-system
+  # daemonset is already configured with secretKeyRef to inject AI_API_KEY
   ```
 
-### 验证
+### Verification
 
 ```bash
 kubectl get pods -n kube-system -l app=ebpf-guard -o wide
-# 期望每节点 1 个 guard pod (共 3 个, 分布在 vm1/vm2/vm3)
+# Expect 1 guard pod per node (3 total, distributed across vm1/vm2/vm3)
 kubectl logs -n kube-system ds/ebpf-guard --tail=5
-# 期望 "6 probes | 12 rules" + "API key configured" (配了 Secret 时)
+# Expect "6 probes | 12 rules" + "API key configured" (if Secret is configured)
 ```
 
-## 4. 部署面板（连集群）
+## 4. Deploying the Panel (Cluster Connection)
 
-面板（server/）可跑在任一节点或单独机器，只需能连集群 API：
+The panel (`server/`) can run on any node or a standalone machine, as long as it can reach the cluster API:
 
 ```bash
-# 拷贝集群 kubeconfig 到面板运行用户 (面板进程需可读 + 有 list pods/services 权限)
+# Copy cluster kubeconfig to the panel user (panel process needs read access + list pods/services permissions)
 ssh vm1 'sudo cat /etc/rancher/k3s/k3s.yaml' > ~/.kube/config
-# 改 server 地址为 manager IP (k3s.yaml 默认 127.0.0.1)
+# Change server address to manager IP (k3s.yaml defaults to 127.0.0.1)
 sed -i 's/127.0.0.1/192.168.56.11/' ~/.kube/config
 
-# 启动面板 (单 worker, 内存 session)
+# Start panel (single worker, in-memory session)
 cd ebpf-container-guard
 pip install -r requirements.txt
 GUARD_LOGS_DIR=/var/lib/ebpf-guard \
   python3 -m uvicorn server.app:app --host 0.0.0.0 --port 8000 --workers 1
-# → 浏览器 http://<面板机IP>:8000, admin/初始密码见终端
+# → Browser http://<panel-host-IP>:8000, admin/initial password printed in terminal
 ```
 
-> GUARD_LOGS_DIR 指向 guard 写日志的 hostPath 目录：若面板和 guard 同机（如跑在 vm1），
-> 直接指向 /var/lib/ebpf-guard；若面板在单独机器，需共享该目录（NFS/挂载）或
-> 只读事件展示（判决联动需写权限）。
+> `GUARD_LOGS_DIR` points to the `hostPath` directory where guard writes logs: if the panel and guard are on the same machine (e.g., running on vm1), point directly to `/var/lib/ebpf-guard`; if the panel is on a separate machine, share this directory (via NFS/mount) or use read-only event display (verdict actions require write permission).
 
-## 5. 演示验证
+## 5. Demo Verification
 
-1. **资产管理页**：侧边栏 → 资产管理 → 显示 **3 个节点分组**（vm1/vm2/vm3），
-   每组是该节点的 pod 列表 + 服务暴露表
-2. **Kali 攻击**：vm3（Kali）上对集群/业务发起攻击
-   （如尝试逃逸：`kubectl run esc --image=... --privileged` 或容器内读 /etc/shadow）
-3. **告警**：guard 检测 → 面板告警流出现事件（容器画像显示该 pod 在 vm3）
-4. **AI 研判**：配置了 Secret 后，事件详情弹窗显示 DeepSeek 研判结果
-5. **跨节点**：攻击 pod 调度到不同节点，资产页对应分组出现
+1. **Asset Management Page**: Sidebar → Asset Management → displays **3 node groups** (vm1/vm2/vm3), each group showing the pod list + exposed services table for that node
+2. **Kali Attack**: Launch an attack against the cluster/workload from vm3 (Kali)
+   (e.g., attempt escape: `kubectl run esc --image=... --privileged` or read `/etc/shadow` inside a container)
+3. **Alert**: Guard detects → event appears in the panel alert stream (container profile shows the pod is on vm3)
+4. **AI Analysis**: When Secret is configured, the event detail modal displays DeepSeek analysis results
+5. **Cross-Node**: Schedule an attack pod onto different nodes and verify it appears under the corresponding node group on the Asset page
 
-## 6. k3s → 标准 k8s 兼容性
+## 6. k3s → Standard K8s Compatibility
 
-本系统**兼容标准 k8s（kubeadm/k3s/任意发行版）**，k3s 特定适配仅：
+This system is **compatible with standard K8s (kubeadm/k3s/any distribution)**; k3s-specific adjustments are minimal:
 
-| 项 | k3s | 标准 k8s (kubeadm) | 处理 |
-|----|-----|---------------------|------|
-| kubeconfig 路径 | `/etc/rancher/k3s/k3s.yaml` | `/etc/kubernetes/admin.conf` | `load_kubeconfig` 已支持传参 / `KUBECONFIG` env |
-| 镜像导入 | `k3s ctr images import` | `crictl images import` / registry | 文档命令替换 |
-| cgroup 路径 | `kubepods.slice/cri-containerd-*.scope` | 相同（containerd 标准）| 无需改 |
-| 网络隔离 | nsenter iptables（flannel）| Calico/kube-router 时换实现 | 属网络适配蓝图（netpol_detect）|
+| Item | k3s | Standard K8s (kubeadm) | Handling |
+|------|-----|------------------------|----------|
+| kubeconfig path | `/etc/rancher/k3s/k3s.yaml` | `/etc/kubernetes/admin.conf` | `load_kubeconfig` already supports passing args / `KUBECONFIG` env |
+| Image import | `k3s ctr images import` | `crictl images import` / registry | Replace command in docs |
+| cgroup path | `kubepods.slice/cri-containerd-*.scope` | Same (containerd standard) | No change needed |
+| Network isolation | nsenter iptables (flannel) | Swap implementation for Calico/kube-router | Covered by network adapter blueprint (`netpol_detect`) |
 
-**结论**：guard DaemonSet / RBAC / configmap / 面板 / 资产页面全部复用，无需改代码；
-仅 kubeconfig 路径与网络隔离后端需小适配。
+**Conclusion**: The guard DaemonSet / RBAC / configmap / panel / asset pages are all reused without code changes; only the kubeconfig path and network isolation backend need minor adaptation.
 
-## 7. 常见问题
+## 7. FAQ
 
-- **worker 加入失败**：检查 6443 端口互通（`nc -vz <manager> 6443`）+ token 正确
-- **guard 镜像拉不到**：k3s imagePullPolicy=Never（daemonset 已设），确认每节点已导入
-- **面板连不上集群**：kubeconfig server 地址是否改为 manager 对外 IP；~/.kube/config 权限 600
-- **资产页只有 1 节点**：确认 3 个节点都 Ready（`kubectl get nodes`），DaemonSet 跑满
+- **Worker fails to join**: Check port 6443 connectivity (`nc -vz <manager> 6443`) + verify token is correct
+- **Guard image cannot be pulled**: k3s uses `imagePullPolicy=Never` (set in daemonset); confirm the image is imported on every node
+- **Panel cannot connect to cluster**: Verify kubeconfig server address was changed to manager's external IP; `~/.kube/config` permissions are 600
+- **Asset page only shows 1 node**: Confirm all 3 nodes are Ready (`kubectl get nodes`) and the DaemonSet is scheduled on all of them

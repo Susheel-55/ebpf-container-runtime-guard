@@ -2,11 +2,11 @@
 """Unit tests: AssetClassifier + AssetStore (v0.6.3, ADR-050).
 
 Coverage:
-  - classifier: namespace glob / labels 全等 / image 正则 / 首条命中 /
-    兜底 medium / 非法级别归一
-  - store: PENDING_REVIEW 自动落 + auto_inference 留痕; confirm →
-    CONFIRMED (human_decision + status_transition); override → OVERRIDDEN;
-    元数据变更留痕; 重启恢复 (同一 state/audit 文件重建实例)
+  - classifier: namespace glob / labels exact match / image regex / first match wins /
+    fallback medium / invalid level normalization
+  - store: PENDING_REVIEW auto-save + auto_inference audit trail; confirm ->
+    CONFIRMED (human_decision + status_transition); override -> OVERRIDDEN;
+    metadata change audit trail; restart recovery (reconstruct instance from same state/audit file)
 """
 import json
 import os
@@ -35,7 +35,7 @@ class TestAssetClassifier(unittest.TestCase):
             {"id": "a", "image": "mysql:8.0", "namespace": "prod",
              "labels": {}})
         self.assertEqual(level, "critical")
-        self.assertIn("数据库", rule)
+        self.assertIn("Database", rule)
 
     def test_namespace_glob_kube_system(self):
         level, rule, _ = self.cls.classify(
@@ -45,19 +45,19 @@ class TestAssetClassifier(unittest.TestCase):
         self.assertIn("kube-system", rule)
 
     def test_image_regex_network_first_match(self):
-        # nginx 同时匹配 kube-system(ns) 之外 → 网络组件规则 (首条命中)
+        # nginx also matches kube-system(ns) outside -> network component rule (first match)
         level, rule, _ = self.cls.classify(
             {"id": "c", "image": "nginx:1.25", "namespace": "prod",
              "labels": {"app.kubernetes.io/component": "application"}})
         self.assertEqual(level, "high")
-        self.assertIn("网络", rule)
+        self.assertIn("Network", rule)
 
     def test_labels_all_must_hit(self):
-        # labels 多键: 缺一则不命中业务规则 → 兜底/后续规则
+        # Multiple label keys: missing one does not match business rule -> fallback/subsequent rule
         level, _, _ = self.cls.classify(
             {"id": "d", "image": "random-app:v1", "namespace": "prod",
              "labels": {}})
-        self.assertEqual(level, "medium")  # 兜底
+        self.assertEqual(level, "medium")  # fallback
 
     def test_fallback_default_medium(self):
         level, rule, _ = self.cls.classify(
@@ -101,7 +101,7 @@ class TestAssetStore(unittest.TestCase):
             store.ensure_asset(
                 {"id": "abc123", "name": "db-1",
                  "image": "mysql:8.0", "namespace": "prod", "labels": {}})
-            rec = store.confirm("abc123", "admin", "生产数据库，确认受控")
+            rec = store.confirm("abc123", "admin", "Production database, confirmed controlled")
             self.assertEqual(rec["state"], "CONFIRMED")
             audit = store.audit_log("abc123")
             types = [a["type"] for a in audit]
@@ -116,7 +116,7 @@ class TestAssetStore(unittest.TestCase):
             store.ensure_asset(
                 {"id": "abc123", "name": "tool-1",
                  "image": "random-app:v1", "namespace": "prod", "labels": {}})
-            rec = store.override("abc123", "high", "admin", "实际是核心服务")
+            rec = store.override("abc123", "high", "admin", "Actually a core service")
             self.assertEqual(rec["state"], "OVERRIDDEN")
             self.assertEqual(rec["level"], "high")
             self.assertEqual(rec["level_source"], "override")
@@ -144,17 +144,17 @@ class TestAssetStore(unittest.TestCase):
                  "image": "img:v2", "namespace": "prod", "labels": {}})
             self.assertEqual(rec["name"], "new-name")
             types = [a["type"] for a in store.audit_log("abc123")]
-            self.assertIn("auto_inference", types)  # metadata_sync 留痕
+            self.assertIn("auto_inference", types)  # metadata_sync audit trail
 
     def test_restart_restores_state(self):
-        # 验收锚点: 重启后资产状态仍在 (同一 state 文件重建实例)
+        # Acceptance anchor: asset state persists after restart (reconstruct instance from same state file)
         with tempfile.TemporaryDirectory() as td:
             store1 = self._store(Path(td))
             store1.ensure_asset(
                 {"id": "abc123", "name": "db-1",
                  "image": "mysql:8.0", "namespace": "prod", "labels": {}})
-            store1.confirm("abc123", "admin", "确认")
-            store2 = self._store(Path(td))  # 模拟 guard 重启
+            store1.confirm("abc123", "admin", "confirmed")
+            store2 = self._store(Path(td))  # simulate guard restart
             rec = store2.get("abc123")
             self.assertIsNotNone(rec)
             self.assertEqual(rec["state"], "CONFIRMED")

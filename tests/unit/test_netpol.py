@@ -18,7 +18,7 @@ from core.netpol_detect import (
 
 
 class TestCNIMode(unittest.TestCase):
-    """CNI 探测多信号表决测试。"""
+    """Multi-signal voting tests for CNI detection."""
 
     # -----------------------------------------------------------
     # _check_cni_config
@@ -42,7 +42,7 @@ class TestCNIMode(unittest.TestCase):
     @patch("os.listdir", return_value=["00-multus.conf", "10-flannel.conflist"])
     @patch("os.path.isdir", return_value=True)
     def test_cni_config_first_match(self, mock_isdir, mock_listdir):
-        """sorted 后第一个匹配生效。"""
+        """First match after sorting takes effect."""
         self.assertEqual(_check_cni_config(), CNIMode.FLANNEL)
 
     @patch("os.path.isdir", return_value=False)
@@ -101,7 +101,7 @@ class TestCNIMode(unittest.TestCase):
         self.assertIsNone(_check_iptables_chain())
 
     # -----------------------------------------------------------
-    # detect_cni() — 多信号表决
+    # detect_cni() — multi-signal voting
     # -----------------------------------------------------------
 
     @patch("core.netpol_detect._check_cni_config", return_value=CNIMode.FLANNEL)

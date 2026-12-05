@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Unit tests: isolation_backend / main._NsenterNetBlocker (v0.6.4, H2).
 
-审查修复验证:
-  - os.system 裸调用 → subprocess.run(shell=False) 列表参数
-  - 返回真实执行状态 — 不再"iptables 失败仍报隔离/阻断成功"的静默失败
-  - 幂等语义: -C 探测已存在 → 成功且不重复插入/删除
+Review fix verification:
+  - Raw os.system calls -> subprocess.run(shell=False) with list arguments
+  - Return actual execution status -- no more silent failures where iptables fails yet reports isolation/blocking success
+  - Idempotent semantics: -C probe already exists -> succeeds without duplicate insert/delete
 
 Coverage:
-  - isolate/unisolate 命令序列与返回状态 (存在/不存在/失败三态)
-  - in_cluster → nsenter 前缀 argv
-  - pod_ip 为空 → 短路 False 且不调 subprocess
-  - main.py _NsenterNetBlocker (ast 提取类, 避开顶层 docker/libbpf import)
+  - isolate/unisolate command sequences and return statuses (exists / absent / failure states)
+  - in_cluster -> nsenter prefix argv
+  - empty pod_ip -> short-circuits to False without calling subprocess
+  - main.py _NsenterNetBlocker (AST-extracted class, avoiding top-level docker/libbpf imports)
 """
 import ast
 import subprocess
@@ -30,9 +30,9 @@ from responder.isolation_backend import NsenterIptablesBackend
 
 
 def _mock_run(returncodes):
-    """构造 subprocess.run fake — 按调用序返回 rc 序列。
+    """Construct subprocess.run fake -- returns rc sequence in call order.
 
-    check=True 且 rc != 0 → 抛 CalledProcessError (模拟真实 iptables 失败)。
+    check=True and rc != 0 -> raises CalledProcessError (simulates real iptables failure).
     """
     state = {"n": 0}
     rc_seq = list(returncodes)
@@ -48,7 +48,7 @@ def _mock_run(returncodes):
 
 
 def _load_main_blocker_cls():
-    """ast 提取 main.py 的 _NsenterNetBlocker 类 (不执行顶层 import 链)。"""
+    """Extract _NsenterNetBlocker class from main.py via AST (without executing top-level import chain)."""
     src = (ROOT / "main.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     cls_node = next(n for n in tree.body
@@ -65,13 +65,13 @@ class TestNsenterIptablesBackend(unittest.TestCase):
 
     def _backend(self):
         b = NsenterIptablesBackend()
-        b._in_cluster = False  # 宿主机模式 (测试默认)
+        b._in_cluster = False  # host mode (test default)
         return b
 
     # ---- isolate ----
 
     def test_isolate_inserts_when_rule_absent(self):
-        # -C rc=1 (不存在) → 执行 -I 插入 → True
+        # -C rc=1 (absent) -> execute -I insert -> True
         b = self._backend()
         with patch("subprocess.run", side_effect=_mock_run([1, 0])) as m:
             self.assertTrue(b.isolate("ns", "pod", "10.1.2.3"))
@@ -83,14 +83,14 @@ class TestNsenterIptablesBackend(unittest.TestCase):
                                        "-s", "10.1.2.3", "-j", "DROP"])
 
     def test_isolate_idempotent_when_rule_exists(self):
-        # -C rc=0 (已存在) → True 且不再执行 -I
+        # -C rc=0 (already exists) -> True without executing -I
         b = self._backend()
         with patch("subprocess.run", side_effect=_mock_run([0])) as m:
             self.assertTrue(b.isolate("ns", "pod", "10.1.2.3"))
         self.assertEqual(m.call_count, 1)
 
     def test_isolate_failure_returns_false(self):
-        # 核心回归: iptables 插入失败 → 返回 False (旧实现静默返回 True)
+        # Core regression: iptables insert failure -> returns False (old implementation silently returned True)
         b = self._backend()
         with patch("subprocess.run", side_effect=_mock_run([1, 1])) as m:
             self.assertFalse(b.isolate("ns", "pod", "10.1.2.3"))
@@ -113,7 +113,7 @@ class TestNsenterIptablesBackend(unittest.TestCase):
                                        "-s", "10.1.2.3", "-j", "DROP"])
 
     def test_unisolate_idempotent_when_rule_absent(self):
-        # 规则已不存在 → 视为已恢复 (幂等)
+        # Rule already absent -> treated as restored (idempotent)
         b = self._backend()
         with patch("subprocess.run", side_effect=_mock_run([1])) as m:
             self.assertTrue(b.unisolate("ns", "pod", "10.1.2.3"))
@@ -125,7 +125,7 @@ class TestNsenterIptablesBackend(unittest.TestCase):
             self.assertFalse(b.unisolate("ns", "pod", "10.1.2.3"))
         self.assertEqual(m.call_count, 2)
 
-    # ---- in_cluster nsenter 前缀 ----
+    # ---- in_cluster nsenter prefix ----
 
     def test_in_cluster_prepends_nsenter(self):
         b = NsenterIptablesBackend()
@@ -139,7 +139,7 @@ class TestNsenterIptablesBackend(unittest.TestCase):
                          ["-s", "10.1.2.3", "-j", "DROP"])
 
     def test_argv_never_uses_shell(self):
-        # 所有 subprocess 调用必须 shell=False 列表参数 (无 shell 注入面)
+        # All subprocess calls must use shell=False with list args (no shell injection surface)
         b = self._backend()
         with patch("subprocess.run", side_effect=_mock_run([1, 0])) as m:
             b.isolate("ns", "pod", "10.1.2.3")
@@ -149,7 +149,7 @@ class TestNsenterIptablesBackend(unittest.TestCase):
 
 
 class TestNsenterNetBlockerMain(unittest.TestCase):
-    """main.py _NsenterNetBlocker — ast 提取类 + patch subprocess.run。"""
+    """main.py _NsenterNetBlocker -- AST-extracted class + patched subprocess.run."""
 
     @classmethod
     def setUpClass(cls):
@@ -178,7 +178,7 @@ class TestNsenterNetBlockerMain(unittest.TestCase):
         self.assertEqual(m.call_count, 1)
 
     def test_block_failure_does_not_report_blocked(self):
-        # 核心回归: iptables 失败 → False 且不标记 blocked (旧实现虚报成功)
+        # Core regression: iptables failure -> False and does not mark blocked (old implementation falsely reported success)
         nb = self._blocker()
         with patch("subprocess.run", side_effect=_mock_run([1, 1])) as m:
             self.assertFalse(nb.block("1.2.3.4", 4444))
@@ -196,7 +196,7 @@ class TestNsenterNetBlockerMain(unittest.TestCase):
         with patch("subprocess.run",
                    side_effect=_mock_run([1, 0])) as m:
             nb.block("1.2.3.4", 4444)
-        nb.blocked["1.2.3.4:4444"] = 1234567.0  # 预置快照态
+        nb.blocked["1.2.3.4:4444"] = 1234567.0  # pre-populate snapshot state
         with patch("subprocess.run",
                    side_effect=_mock_run([0, 0])) as m:
             self.assertTrue(nb.unblock("1.2.3.4", 4444))

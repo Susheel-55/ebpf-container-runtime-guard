@@ -1,33 +1,33 @@
-# ADR-042: DaemonSet 容器化部署——in_cluster + 降级
+# ADR-042: Containerized DaemonSet Deployment — `in_cluster` + Degradation
 
-## 状态
+## Status
 Accepted (v0.5.3)
 
-## 背景
-K8s 适配三件套最后一环——guard 容器化成 DaemonSet 上 k3s。容器环境与宿主机差异：无 docker.sock、无 iptables（netns 隔离）、无 k3s.yaml（kubeconfig）。
+## Context
+The final piece of the K8s adaptation trio—containerizing guard as a DaemonSet on k3s. Differences between container and host environments: no `docker.sock`, no `iptables` (netns isolation), and no `k3s.yaml` (kubeconfig).
 
-## 验证过程
-- DaemonSet pod Running；in_cluster 生效（K8sBackend k8s_mode=True）
-- **容器化 E2E**：esc-deploy pod 挂 procfs → procfs_mount_escape → FROZEN + `cannot exec in a paused container`（真冻结，与宿主机一致）→ 解冻恢复
-- 降级生效：`[NetBlock] (no-op) 容器内无 iptables`
-- 发现：容器内 kubectl exec 的 /bin/sh 进程 cgroup 与主容器不同 scope（freeze 按主容器 ID 定位的延续）
+## Verification
+- DaemonSet pod `Running`; `in_cluster` active (`K8sBackend k8s_mode=True`)
+- **Containerized E2E**: `esc-deploy` pod mounts procfs → `procfs_mount_escape` → `FROZEN` + `cannot exec in a paused container` (true freeze, identical to host) → unfreeze recovers
+- Degradation active: `[NetBlock] (no-op) no iptables in container`
+- Finding: `/bin/sh` processes spawned by `kubectl exec` inside a container run in a different cgroup scope than the main container (continuation of freezing by main container ID)
 
-## 备选方案
-- **in_cluster**：serviceaccount 优先 + kubeconfig 回退（统一 kube_utils.py）vs 只 in_cluster（宿主机调试崩）→ 前者
-- **iptables**：容器内 COPY iptables + nsenter 进宿主 netns vs 降级 annotation-only/no-op → **降级**（COPY 链脆弱 + netns 语义复杂，符合 ADR-041 降级路径）
-- **日志**：/app/logs hostPath 持久化 vs emptyDir vs subPath 文件挂载 → **目录挂载**（subPath 文件挂载有"文件变目录"坑）
+## Alternatives
+- **`in_cluster`**: `serviceaccount` first + `kubeconfig` fallback (unified in `kube_utils.py`) vs. `in_cluster` only (breaks host debugging) → former
+- **`iptables`**: `COPY iptables` into container + `nsenter` into host netns vs. degrade to annotation-only/no-op → **degrade** (fragile `COPY` chain + complex netns semantics, aligned with ADR-041 degradation path)
+- **Logs**: `/app/logs` `hostPath` persistence vs. `emptyDir` vs. `subPath` file mount → **directory mount** (`subPath` file mount has the "file becomes directory" pitfall)
 
-## 决策
-采用：in_cluster kubeconfig（kube_utils.py 统一）；iptables 降级（isolate→annotation-only、netblock→no-op，C2 阻断由部署者处理）；日志 /app/logs → hostPath /var/lib/ebpf-guard；Docker responder 延迟到 runtime 探测后初始化（容器内无 docker.sock 会 sys.exit）。
+## Decision
+Adopted: `in_cluster` kubeconfig (unified in `kube_utils.py`); `iptables` degradation (`isolate` → annotation-only, `netblock` → no-op, C2 blocking handled by deployer); logs `/app/logs` → `hostPath /var/lib/ebpf-guard`; Docker responder initialization deferred until after runtime detection (otherwise missing `docker.sock` inside container triggers `sys.exit`).
 
-## 后果
-- ✅ guard 完整容器化部署到 k3s（检测→响应闭环在容器内工作）
-- ✅ 双轨不破坏（宿主机 kubeconfig 回退仍可调试）；日志宿主机可见（毕设演示）
-- ❌ 容器化 isolate 降级（iptables 实际阻断需部署者/未来 v0.5.4）
-- ❌ k3s 部署流程依赖 docker build --network host + ctr import（网络受限环境）
-- 📝 密钥红线重申：configmap 曾误含 AI key 已移除（Secret 或省略）
+## Consequences
+- ✅ Guard fully containerized and deployed to k3s (detect → respond loop works inside container)
+- ✅ Dual-track intact (host `kubeconfig` fallback still works for debugging); logs visible on host (thesis demo)
+- ❌ Containerized `isolate` degraded (actual `iptables` blocking deferred to deployer / future v0.5.4)
+- ❌ k3s deployment workflow depends on `docker build --network host` + `ctr import` (network-restricted environment)
+- 📝 Secret hygiene reiterated: `configmap` previously contained an AI key by mistake and was removed (use Secret or omit)
 
-## 关联
-- [ADR-040](040-k8s-runtime-backend.md)：RuntimeBackend 双轨（容器化的检测基础）
-- [ADR-041](041-k8s-responder.md)：动作映射与降级路径（isolate 降级的依据）
-- [ADR-039](039-single-instance-lock.md)：部署形态互斥（DaemonSet 是集群形态）
+## Related
+- [ADR-040](040-k8s-runtime-backend.md): Dual-track `RuntimeBackend` (detection foundation for containerization)
+- [ADR-041](041-k8s-responder.md): Action mapping and degradation path (basis for `isolate` degradation)
+- [ADR-039](039-single-instance-lock.md): Mutually exclusive deployment modes (DaemonSet is the cluster mode)

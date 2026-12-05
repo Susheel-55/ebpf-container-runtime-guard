@@ -113,22 +113,22 @@ class DecisionExecutor:
         try:
             container = self.docker_client.containers.get(container_id)
         except docker.errors.NotFound:
-            print(f"  [Executor] 容器 {container_id} 已不存在 "
-                  f"(判决无需执行)")
+            print(f"  [Executor] Container {container_id} no longer exists "
+                  f"(verdict not needed)")
             return True  # nothing to do
         except Exception as e:
-            print(f"  [Executor] 查询容器失败: {e}", file=sys.stderr)
+            print(f"  [Executor] Failed to query container: {e}", file=sys.stderr)
             return False
 
         if decision == 'confirmed':
             # Human approved → kill the container (irreversible, human-authorized)
             try:
                 container.kill()
-                print(f"  🔥 [EXECUTOR] 人工确认处置: 容器 {container_id} "
-                      f"已 KILL")
+                print(f"  🔥 [EXECUTOR] Human-confirmed action: container {container_id} "
+                      f"KILLED")
                 return True
             except docker.errors.APIError as e:
-                print(f"  [Executor] kill 失败: {e}", file=sys.stderr)
+                print(f"  [Executor] kill failed: {e}", file=sys.stderr)
                 return False
 
         elif decision == 'dismissed':
@@ -137,10 +137,10 @@ class DecisionExecutor:
             try:
                 if container.status == 'paused':
                     container.unpause()
-                    print(f"  ✅ [EXECUTOR] 人工驳回: 容器 {container_id} "
-                          f"已恢复 (unpause)")
+                    print(f"  ✅ [EXECUTOR] Human dismissed: container {container_id} "
+                          f"resumed (unpause)")
             except docker.errors.APIError as e:
-                print(f"  [Executor] unpause 失败: {e}", file=sys.stderr)
+                print(f"  [Executor] unpause failed: {e}", file=sys.stderr)
                 ok = False
 
             # Reconnect default networks that were disconnected by isolation
@@ -153,8 +153,8 @@ class DecisionExecutor:
                     try:
                         network = self.docker_client.networks.get(net_name)
                         network.connect(container)
-                        print(f"  ✅ [EXECUTOR] 容器 {container_id} "
-                              f"重新连接 {net_name}")
+                        print(f"  ✅ [EXECUTOR] Container {container_id} "
+                              f"reconnected to {net_name}")
                     except docker.errors.APIError:
                         pass  # already connected or network gone
             except Exception:

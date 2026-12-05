@@ -10,15 +10,15 @@ from datetime import datetime, timedelta
 
 
 # ----------------------------------------------------------------------
-# 序列化：手写模板（快路径）
+# Serialization: hand-written template (fast path)
 #
-# json.dumps 一条约 7–10us，是每事件成本的大头（哈希只要 0.7us）。
-# 这里用固定模板拼字符串，实测约 4–5us（1.8–2x），且**输出与
-# json.dumps(ensure_ascii=False, separators=(',',':')) 逐字节一致** ——
-# 校验端仍用 json.dumps 重算，两边必须字节相同。
+# json.dumps takes ~7-10us per record, the bulk of per-event cost (hashing is only 0.7us).
+# Using a fixed template string here takes ~4-5us (1.8-2x faster), and **the output
+# is byte-for-byte identical to json.dumps(ensure_ascii=False, separators=(',',':'))** --
+# the verifier still recomputes using json.dumps, so both sides must match byte-for-byte.
 #
-# 任何可疑情况（引号/反斜杠/控制字符/非预期类型）一律回落到 json.dumps，
-# 保证正确性优先于速度。
+# Any suspicious case (quotes/backslashes/control chars/unexpected types) falls back to json.dumps,
+# prioritizing correctness over speed.
 # ----------------------------------------------------------------------
 
 _BODY_JSON = ('{"version":%(version)d,"seq":%(seq)d,"prev":"%(prev)s",'
@@ -30,7 +30,7 @@ _BODY_JSON = ('{"version":%(version)d,"seq":%(seq)d,"prev":"%(prev)s",'
 
 
 def _q(v):
-    """字符串 → JSON 字符串字面量（不转义，调用方已保证安全）。"""
+    """String -> JSON string literal (unescaped; caller guarantees safety)."""
     return 'null' if v is None else '"' + v + '"'
 
 
@@ -39,7 +39,7 @@ def _n(v):
 
 
 def _build_body(entry):
-    """返回与 json.dumps 等价的紧凑 JSON 字符串。"""
+    """Return compact JSON string equivalent to json.dumps."""
     try:
         prev = entry['prev']
         ts = entry['timestamp']
@@ -59,7 +59,7 @@ def _build_body(entry):
     except (KeyError, TypeError):
         return _json_body(entry)
 
-    # 类型守卫：任何非预期类型直接回落（bool 是 int 子类，需显式排除）
+    # Type guard: fall back immediately on any unexpected type (bool is a subclass of int, must exclude explicitly)
     if (version.__class__ is not int or seq.__class__ is not int
             or prev.__class__ is not str or ts.__class__ is not str
             or et.__class__ is not str or cid.__class__ is not str):
@@ -71,7 +71,7 @@ def _build_body(entry):
         if v is not None and v.__class__ is not str:
             return _json_body(entry)
 
-    # 一次扫描完成转义需求判定（拼接后扫描比逐字段快）
+    # Single-pass scan for escaping needs (scanning after join is faster than per-field)
     joined = ''.join([x for x in (prev, ts, et, cid, comm, path, fstype, req, daddr)
                       if x is not None])
     if '"' in joined or '\\' in joined or not joined.isprintable():
@@ -91,32 +91,32 @@ def _json_body(entry):
 
 
 class BehaviorLogger:
-    """Records ALL syscall events to behaviors.log — v2: 可校验的哈希链。
+    """Records ALL syscall events to behaviors.log — v2: verifiable hash chain.
 
-    v2 (P0 取证改造) 在原缓冲写入 + 轮转的基础上，为每条记录加三类字段，
-    构成跨文件、跨重启连续的证据链：
+    v2 (P0 forensics upgrade) adds three fields per record on top of buffered writes + rotation,
+    forming a continuous evidence chain across files and restarts:
 
-        seq   单调递增序号（跨文件连续）
-        prev  上一条记录的 hash（首条为 64 个 0 的创世值）
-        hash  sha256(prev + body)（或 HMAC-SHA256，integrity_mode="hmac"）
+        seq   monotonically increasing sequence number (continuous across files)
+        prev  previous record's hash (64 zeros genesis value for the first record)
+        hash  sha256(prev + body) (or HMAC-SHA256 when integrity_mode="hmac")
 
-    同时修复两个会导致证据丢失的缺陷：
+    Also fixes two bugs that could cause evidence loss:
 
-      1. 同一天内按大小轮转会 os.rename 到同名文件，第二份覆盖第一份。
-         新命名 behaviors.log.YYYY-MM-DD.NNN 带序号，杜绝覆盖。
-      2. _cleanup_old 用 rsplit('.', 1) 取日期，文件名一旦带序号就解析失败、
-         旧文件永不被删。改为正则匹配（同时兼容无序号的历史文件名）。
+      1. Size-based rotation on the same day used os.rename to the same filename, overwriting the first file.
+         New naming behaviors.log.YYYY-MM-DD.NNN includes a sequence number to prevent overwrites.
+      2. _cleanup_old parsed dates with rsplit('.', 1), which failed once filenames had a sequence number,
+         leaving old files undeleted forever. Switched to regex matching (backward compatible with unnumbered legacy names).
 
-    写入性能：只序列化一次（body），hash 追加在尾部，实测 +0.71us/条
-    （20k ev/s 时约 +1.4% 单核）。
+    Write performance: serialized only once (body), hash appended at tail, measured +0.71us/record
+    (~+1.4% single-core at 20k ev/s).
     """
 
     LOG_FORMAT_VERSION = 2
     DEFAULT_MAX_BYTES = 50 * 1024 * 1024   # 50MB
     DEFAULT_RETAIN_DAYS = 7
-    DEFAULT_FLUSH_INTERVAL = 0.1           # 秒 — 0.5s 批次会让 p95 出现 flush 停顿尖峰
+    DEFAULT_FLUSH_INTERVAL = 0.1           # seconds — 0.5s batching causes flush pause spikes in p95
 
-    # 哈希链创世值：首条记录的 prev
+    # Hash chain genesis value: prev of the first record
     GENESIS = '0' * 64
 
 
@@ -136,12 +136,12 @@ class BehaviorLogger:
         self._file = None
         self._cur_date = None
         self._last_flush = 0.0
-        self._written = 0          # 累计写入字节 (避免每事件 tell() syscall)
-        self._seq = 0              # 已写入的最大序号
+        self._written = 0          # Cumulative bytes written (avoids per-event tell() syscall)
+        self._seq = 0              # Max sequence number written so far
         self._last_hash = self.GENESIS
-        self._state_loaded = False  # 仅首次 _open 时从磁盘恢复链状态
+        self._state_loaded = False  # Recover chain state from disk only on first _open
 
-        # 轮转文件命名：behaviors.log.2026-11-13.001（兼容历史无序号文件）
+        # Rotated file naming: behaviors.log.2026-11-13.001 (compatible with unnumbered legacy files)
         self._name_re = re.compile(
             r'^' + re.escape(os.path.basename(self.log_path))
             + r'\.(\d{4}-\d{2}-\d{2})(?:\.(\d{3}))?$')
@@ -149,25 +149,25 @@ class BehaviorLogger:
         self._cleanup_old()
 
     # ------------------------------------------------------------------
-    # 密钥（hmac 模式）
+    # Key (hmac mode)
     # ------------------------------------------------------------------
     @staticmethod
     def _load_key(path):
         if not path or not os.path.exists(path):
             raise FileNotFoundError(
-                f"integrity_mode=hmac 但找不到密钥文件: {path}")
+                f"integrity_mode=hmac but key file not found: {path}")
         st = os.stat(path)
         if st.st_mode & 0o077:
             raise PermissionError(
-                f"密钥文件权限过宽（{oct(st.st_mode & 0o777)}），应为 0600: {path}")
+                f"Key file permissions too broad ({oct(st.st_mode & 0o777)}), should be 0600: {path}")
         with open(path, 'rb') as f:
             key = f.read()
         if len(key) < 16:
-            raise ValueError(f"密钥过短（{len(key)} 字节），至少 16 字节: {path}")
+            raise ValueError(f"Key too short ({len(key)} bytes), requires at least 16 bytes: {path}")
         return key
 
     # ------------------------------------------------------------------
-    # 摘要
+    # Digest
     # ------------------------------------------------------------------
     def _digest(self, prev_hex, body):
         payload = (prev_hex + body).encode('utf-8')
@@ -176,10 +176,10 @@ class BehaviorLogger:
         return hashlib.sha256(payload).hexdigest()
 
     # ------------------------------------------------------------------
-    # 链状态恢复
+    # Chain state recovery
     # ------------------------------------------------------------------
     def _read_last_state(self, path):
-        """读文件最后一条合法记录，返回 (seq, hash)；空/损坏返回 None。"""
+        """Read the last valid record in file, returning (seq, hash); None if empty/corrupted."""
         try:
             size = os.path.getsize(path)
         except OSError:
@@ -187,7 +187,7 @@ class BehaviorLogger:
         if size == 0:
             return None
         with open(path, 'rb') as f:
-            # 尾部 64KB 足够覆盖最后若干行
+            # Last 64KB is enough to cover the trailing lines
             f.seek(max(0, size - 65536))
             tail = f.read()
         for raw in reversed(tail.splitlines()):
@@ -199,11 +199,11 @@ class BehaviorLogger:
                 continue
             if 'seq' in rec and 'hash' in rec:
                 return int(rec['seq']), rec['hash']
-            return None   # 命中 v1 格式记录 → 该文件未受保护
+            return None   # Hit v1 format record -> file is unprotected
         return None
 
     def _latest_file(self):
-        """当前活跃文件优先，其次 (日期, 序号) 最大的轮转文件。"""
+        """Prefer current live file, else rotated file with largest (date, seq)."""
         if os.path.exists(self.log_path) and os.path.getsize(self.log_path) > 0:
             return self.log_path
         cands = []
@@ -223,7 +223,7 @@ class BehaviorLogger:
         self._seq, self._last_hash = 0, self.GENESIS
 
     # ------------------------------------------------------------------
-    # 文件打开 / 轮转 / 清理
+    # File open / rotate / cleanup
     # ------------------------------------------------------------------
     def _open(self):
         if not self._state_loaded:
@@ -233,7 +233,7 @@ class BehaviorLogger:
         self._cur_date = datetime.now().date()
         self._last_flush = self._now()
         try:
-            # 追加模式下必须从现有大小起算，否则 max_bytes 判定失真
+            # Must start from existing size in append mode, otherwise max_bytes check is skewed
             self._written = os.path.getsize(self.log_path)
         except OSError:
             self._written = 0
@@ -242,7 +242,7 @@ class BehaviorLogger:
         return time.monotonic()
 
     def _rotate_target(self, date):
-        """生成不冲突的轮转文件名：behaviors.log.2026-11-13.001"""
+        """Generate a non-conflicting rotated filename: behaviors.log.2026-11-13.001"""
         base = f"{self.log_path}.{date:%Y-%m-%d}"
         n = 1
         while os.path.exists(f"{base}.{n:03d}"):
@@ -250,7 +250,7 @@ class BehaviorLogger:
         return f"{base}.{n:03d}"
 
     def _cleanup_old(self):
-        """删除 retain_days 天前的轮转文件（兼容带/不带序号两种命名）。"""
+        """Delete rotated files older than retain_days (supports both numbered and unnumbered names)."""
         cutoff = (datetime.now() - timedelta(days=self.retain_days)).date()
         for old in glob.glob(self.log_path + ".*"):
             m = self._name_re.match(os.path.basename(old))
@@ -267,7 +267,7 @@ class BehaviorLogger:
         if self._file is None:
             self._open()
             return
-        # 外部删除 (rm -f) 后重建 — 旧 inode 无引用, 新文件从零开始
+        # Recreate after external deletion (rm -f) — old inode unreferenced, start fresh
         if not os.path.exists(self.log_path):
             self._file.flush()
             self._file.close()
@@ -281,7 +281,7 @@ class BehaviorLogger:
             self._cleanup_old()
 
     # ------------------------------------------------------------------
-    # 写入
+    # Write
     # ------------------------------------------------------------------
     def write(self, event_dict):
         """Write one chained record to the behavior log."""
@@ -292,7 +292,7 @@ class BehaviorLogger:
         now = datetime.now()
         seq = self._seq + 1
         prev = self._last_hash
-        # 字段顺序即规范化顺序：校验端按同样顺序/分隔符重新序列化即可逐字节复现
+        # Field order is canonical order: verifier re-serializes in the same order/separators for byte-exact reproduction
         entry = {
             'version': self.LOG_FORMAT_VERSION,
             'seq': seq,
@@ -309,7 +309,7 @@ class BehaviorLogger:
             'daddr': event_dict.get('daddr'),
             'dport': event_dict.get('dport'),
         }
-        # 只序列化一次；hash 追加在尾部（body 必以 '}' 结尾）
+        # Serialize only once; append hash at tail (body always ends with '}')
         body = _build_body(entry)
         digest = self._digest(prev, body)
         line = body[:-1] + ',"hash":"' + digest + '"}\n'
@@ -323,7 +323,7 @@ class BehaviorLogger:
             self._last_flush = self._now()
 
     def flush(self):
-        """主动 flush (关闭/退出时调用)"""
+        """Explicit flush (called on shutdown/exit)"""
         if self._file:
             self._file.flush()
 

@@ -1,5 +1,5 @@
-# eBPF Container Guard — 运行时依赖 (v0.6.1 起锁定版本)
-# v0.6.1: 版本锁定 + 剔除 streamlit（v0.5.6 面板迁移后弃用，镜像/CI 不再安装）
+# eBPF Container Guard — Runtime dependencies (pinned since v0.6.1)
+# v0.6.1: Pin versions + drop streamlit (deprecated after v0.5.6 panel migration; no longer installed in image/CI)
 
 pyyaml==6.0.3
 docker==7.1.0

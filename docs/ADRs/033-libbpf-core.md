@@ -1,38 +1,38 @@
-# ADR-033: BCC → libbpf CO-RE 迁移
+# ADR-033: BCC → libbpf CO-RE Migration
 
-## 状态
+## Status
 Accepted (v0.4.1)
 
-## 背景
-规划新探针（cgroup 写入检测、capset）时，在 BCC 里扩展受阻——
-- **有界循环编译 bug**：BCC 把 C 源码内嵌内核编译（bpf2c），tracepoint 内任何有界循环（`for (int i=0; i<256; i++)`）都 fail load（报 "too large (455 insns), at most 4096"），是 BCC bpf2c 特有 bug，非 verifier 限制
-- **512B 栈限制**：struct event 增至 ~420B 后 openat 探针爆栈，被迫用 per-cpu array 缓冲 hack
-- **参数是 BCC 合成假名**（`args->type` 等），非内核真实结构
+## Context
+When planning new probes (cgroup write detection, `capset`), extending BCC hit roadblocks:
+- **Bounded loop compilation bug**: BCC embeds C source for in-kernel compilation (`bpf2c`); any bounded loop inside a tracepoint (`for (int i=0; i<256; i++)`) fails to load (reporting `"too large (455 insns), at most 4096"`), which is a BCC `bpf2c`-specific bug rather than a verifier limit
+- **512B stack limit**: after `struct event` grew to ~420B, the `openat` probe blew the stack, forcing a per-CPU array buffer hack
+- **Parameters were BCC-synthesized fake names** (`args->type`, etc.), not real kernel structs
 
-## 验证过程
-- 本机环境确认：kernel 6.8 BTF ✓、libbpf 1.8.0（源码编译至 /usr/lib64）✓、bpftool v7.4.0 ✓、clang 14 `-target bpf` 编译验证通过
-- 迁移成功判据：**6 个 E2E 逃逸场景全过 + 双后端字段对照一致**（tests/parity/：同一触发各跑 BCC 与 CO-RE，JSON 逐字段 diff，85 条事件全部一致）
-- XDP 迁移中发现 libbpf 1.8 的 `bpf_xdp_attach` 只支持 native 模式（无 flags 参数），docker0 bridge 网卡必然失败 → 改用 bpftool generic 模式（subprocess）
+## Verification
+- Verified local environment: kernel 6.8 BTF ✓, libbpf 1.8.0 (compiled from source to `/usr/lib64`) ✓, bpftool v7.4.0 ✓, clang 14 `-target bpf` compilation passed
+- Migration success criteria: **all 6 E2E escape scenarios pass + dual-backend field parity** (`tests/parity/`: same trigger fed to both BCC and CO-RE, field-by-field JSON diff, all 85 events identical)
+- During XDP migration, discovered that libbpf 1.8's `bpf_xdp_attach` only supports native mode (no `flags` parameter), which inevitably fails on `docker0` bridge NICs → switched to `bpftool` generic mode (`subprocess`)
 
-## 备选方案
-- **方案 A**：libbpf CO-RE——clang 预编译 `.bpf.o` + vmlinux.h + 内核 BTF，一次编译处处运行
-- **方案 B**：Aya（Rust）——eBPF 现代框架，但项目主体是 Python（规则引擎/面板/AI 研判），需 Rust 重写用户态 + 跨语言集成，工作量远超 ctypes
+## Alternatives
+- **Option A**: libbpf CO-RE — clang-precompiled `.bpf.o` + `vmlinux.h` + kernel BTF, compile once run anywhere
+- **Option B**: Aya (Rust) — modern eBPF framework, but the project's core is Python (rule engine / panel / AI analysis), which would require rewriting userspace in Rust + cross-language integration, far more work than ctypes
 
-## 决策
-选择方案 A，Python 侧**自研 ctypes 封装 libbpf.so.1**（19 个 API，零新依赖）。配套决策：
-- **迁移顺序：先 CO-RE，后 K8s**——K8s DaemonSet 部署几乎必然要求 CO-RE（集群节点不可能预装 BCC + linux-headers）；先做 K8s = 先做一个注定重写的部署
-- **探针映射**：`TRACEPOINT_PROBE` → `SEC("tracepoint/syscalls/sys_enter_<名>")`，ctx 为 `struct trace_event_raw_sys_enter *`，参数从 `ctx->args[6]` 数组按下标读（mount: dir_name→args[1], type→args[2]；openat: filename→args[1], flags→args[2]；等）。**排除 raw_tp**（sys_enter_* raw_tp 参数是 regs 指针需 PT_REGS_PARM——ADR-003 已否定的脆弱路线）
-- **事件缓冲**：per-cpu array hack → `bpf_ringbuf_reserve/submit`（指针直指 ringbuf 内存，天然绕开 512B 栈限制）；Ring Buffer 4096B → 1MB
-- **struct event 字段序/类型逐字节保留**——ctypes 解析依赖，handle_event 零改动复用
-- **纯迁移先行**：v0.4.1 只搬现有 6 探针 + XDP，新功能放 v0.4.2（有界循环在 clang+CO-RE 下正常，扩展自然解锁）
+## Decision
+Chose Option A, with a **custom Python ctypes wrapper around `libbpf.so.1`** (19 APIs, zero new dependencies). Supporting decisions:
+- **Migration order: CO-RE first, K8s second** — K8s DaemonSet deployment almost certainly requires CO-RE (cluster nodes cannot be expected to have BCC + `linux-headers` preinstalled); doing K8s first = building a deployment destined to be rewritten
+- **Probe mapping**: `TRACEPOINT_PROBE` → `SEC("tracepoint/syscalls/sys_enter_<name>")`, `ctx` is `struct trace_event_raw_sys_enter *`, arguments read by index from `ctx->args[6]` (`mount`: `dir_name`→`args[1]`, `type`→`args[2]`; `openat`: `filename`→`args[1]`, `flags`→`args[2]`; etc.). **Excluded `raw_tp`** (`sys_enter_*` `raw_tp` args are a `regs` pointer requiring `PT_REGS_PARM`—the fragile route already rejected in ADR-003)
+- **Event buffer**: per-CPU array hack → `bpf_ringbuf_reserve/submit` (pointer directly into ringbuf memory, naturally bypassing the 512B stack limit); Ring Buffer 4096B → 1MB
+- **`struct event` field order/types preserved byte-for-byte** — relied upon by ctypes parsing, `handle_event` reused with zero changes
+- **Pure migration first**: v0.4.1 only ports the existing 6 probes + XDP; new features deferred to v0.4.2 (bounded loops work normally under clang+CO-RE, naturally unlocking extensions)
 
-## 后果
-- ✅ 运行时零编译依赖（`.bpf.o` 预编译 + BTF relocation）——K8s DaemonSet 前提成立
-- ✅ BCC bpf2c 循环 bug 消失；512B 栈限制绕开；参数结构真实可查（vmlinux.h）
-- ❌ 构建链引入（bpftool 生成 vmlinux.h + clang 编译）；ctypes 加载层 ~200 行需维护
-- 📝 经验：(1) BCC 的 tracepoint 内循环是真实坑，扩展复杂逻辑应直接评估 CO-RE；(2) 迁移的最大风险是参数下标错位——对照测试比 E2E 更敏感；(3) 自研 ctypes 加载层虽 ~200 行，但零依赖且完全可控
+## Consequences
+- ✅ Zero runtime compilation dependencies (precompiled `.bpf.o` + BTF relocation) — K8s DaemonSet prerequisite satisfied
+- ✅ BCC `bpf2c` loop bug eliminated; 512B stack limit bypassed; parameter structs are real and inspectable (`vmlinux.h`)
+- ❌ Build chain introduced (`bpftool` generates `vmlinux.h` + clang compilation); ~200 lines of ctypes loader layer to maintain
+- 📝 Lessons: (1) BCC's tracepoint loop limitation is a real pitfall—evaluate CO-RE directly when extending complex logic; (2) the biggest migration risk is argument index misalignment—parity tests are more sensitive than E2E tests; (3) although the custom ctypes loader is ~200 lines, it has zero dependencies and is fully controllable
 
-## 关联
-- [ADR-003](003-probe-tracepoint.md)：supersede 其 BCC 实现载体（探针仍用 tracepoint）
-- [ADR-024](024-xdp-ingress-limit.md)：XDP 程序随本次迁移，attach 走 bpftool generic
-- [ADR-032](032-rule-engine-conditions.md)：规则层重构与探针层迁移同期完成（v0.4.0/0.4.1）
+## Related
+- [ADR-003](003-probe-tracepoint.md): Supersedes its BCC implementation carrier (probes still use tracepoints)
+- [ADR-024](024-xdp-ingress-limit.md): XDP program migrated here, attach switched to `bpftool` generic
+- [ADR-032](032-rule-engine-conditions.md): Rule layer refactor and probe layer migration completed concurrently (v0.4.0/v0.4.1)

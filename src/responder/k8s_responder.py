@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-K8s 主动防御响应引擎 (v0.5.2) — 与 docker_responder 同接口, 双轨并行。
+K8s active defense response engine (v0.5.2) — same interface as docker_responder, dual-track.
 
-动作映射 (决策 #41):
-  pause_container  → cgroup.freeze (内核 v2 freezer, 与 docker pause 同机制)
-                     + patch annotation guard/frozen=true
-  isolate_network  → IsolationBackend (v0.6.0: CNI 探测 → NetworkPolicy / iptables)
-                     + patch annotation guard/isolated=true
-  kill_process     → 原样保留 (宿主 PID os.kill, 与运行时无关)
-  kill_container   → delete pod (Deployment/RS 先 scale 0 防控制器重建)
-  log_only         → 保留
-  block_image      → 仅记录 + 人工队列 (admission webhook 留 v0.5.3)
+Action mapping (decision #41):
+  pause_container  -> cgroup.freeze (kernel v2 freezer, same mechanism as docker pause)
+                      + patch annotation guard/frozen=true
+  isolate_network  -> IsolationBackend (v0.6.0: CNI detection -> NetworkPolicy / iptables)
+                      + patch annotation guard/isolated=true
+  kill_process     -> kept as-is (host PID os.kill, runtime-agnostic)
+  kill_container   -> delete pod (scale Deployment/RS to 0 first to prevent controller recreation)
+  log_only         -> kept
+  block_image      -> log only + human queue (admission webhook deferred to v0.5.3)
 
-IRREVERSIBLE_ACTIONS 判定原样保留 (ADR-014 分级自动化)。
+IRREVERSIBLE_ACTIONS check kept as-is (ADR-014 graded automation).
 """
 import json
 import os
@@ -26,7 +26,7 @@ from kubernetes import client, config
 
 
 class K8sResponseEngine:
-    """K8s 响应引擎 — 同 ResponseEngine 接口。"""
+    """K8s response engine — same interface as ResponseEngine."""
 
     IRREVERSIBLE_ACTIONS = ('kill_container', 'block_image')
 
@@ -43,39 +43,39 @@ class K8sResponseEngine:
         load_kubeconfig(kubeconfig)
         self._client = client.CoreV1Api()
         self._apps = client.AppsV1Api()
-        print(f"[K8sResponseEngine] 已加载 {len(self.policy)} 条响应策略")
+        print(f"[K8sResponseEngine] Loaded {len(self.policy)} response policies")
 
         self.cooldown = {}
         self.cooldown_period = 600
 
-        # v0.6.0: 网络隔离后端 (CNI 探测 + 自动选择)
+        # v0.6.0: network isolation backend (CNI detection + auto-selection)
         from core.netpol_detect import detect_cni, get_isolation_backend
         cni_mode = detect_cni()
         self._isolation_backend = get_isolation_backend(cni_mode)
         print(f"  [K8sResponseEngine] CNI={cni_mode.value}, "
-              f"隔离后端={type(self._isolation_backend).__name__}")
+              f"isolation_backend={type(self._isolation_backend).__name__}")
 
     # -----------------------------------------------------------
     # Helpers
     # -----------------------------------------------------------
 
     def _parse_ns_pod(self, container_id):
-        """'ns/pod' → (ns, pod); 短 ID → 反查 ns/pod (身份冷启动兜底)"""
+        """'ns/pod' -> (ns, pod); short ID -> reverse-lookup ns/pod (identity cold-start fallback)"""
         if not container_id or container_id in ('host', 'unknown'):
             return None, None
         parts = container_id.split('/')
         if len(parts) == 2 and parts[0] and parts[1]:
             return parts[0], parts[1]
-        # 短 ID (12位 hex) → glob scope → 反查 pod
+        # Short ID (12-char hex) -> glob scope -> reverse-lookup pod
         if len(container_id) == 12 and container_id.isalnum():
             return self._short_id_to_ns_pod(container_id)
         return None, None
 
     def _short_id_to_ns_pod(self, short_id):
-        """短 ID → (ns, pod): cgroup scope 反查 pod uid → k8s 查名。
+        """Short ID -> (ns, pod): cgroup scope -> pod uid -> k8s name lookup.
 
-        scope 创建可能有延迟 — 重试一次 (2s)。
-        field_selector 不支持 metadata.uid (400) — list 后内存匹配。
+        scope creation may be delayed — retry once (2s).
+        field_selector does not support metadata.uid (400) — list and match in memory.
         """
         import glob
         import re
@@ -102,7 +102,7 @@ class K8sResponseEngine:
 
     @staticmethod
     def _pod_cgroup_path(pid):
-        """event pid → 宿主 cgroup scope 路径 (v2, kubepods.slice)"""
+        """event pid -> host cgroup scope path (v2, kubepods.slice)"""
         try:
             with open(f"/proc/{pid}/cgroup") as f:
                 for line in f:
@@ -115,21 +115,21 @@ class K8sResponseEngine:
         return None
 
     def _set_freeze(self, pid, freeze, ns=None, pod=None, container_id=None):
-        """写 cgroup.freeze (1=冻结, 0=解冻)。
+        """Write cgroup.freeze (1=freeze, 0=unfreeze).
 
-        三级定位 (v0.5.5): event pid cgroup → pod 主容器 ID → 短 ID glob。
-        container_id 可能本身是短 ID (身份冷启动) — 直接用它 glob。
-        防自毁: 解析出的 scope 若是 guard 自身容器则拒绝。
+        Three-tier lookup (v0.5.5): event pid cgroup -> pod main container ID -> short ID glob.
+        container_id may itself be a short ID (identity cold-start) — glob with it directly.
+        Self-preservation: reject if resolved scope belongs to the guard container itself.
         """
         path = self._pod_cgroup_path(pid)
         if path is None and ns and pod:
             path = self._pod_cgroup_path_by_uid(ns, pod)
         if path is None:
-            # 短 ID 直接 glob (身份冷启动窗口内 container_id 可能是短 ID)
+            # Short ID direct glob (during identity cold-start window, container_id may be short ID)
             path = self._pod_cgroup_path_by_shortid(ns, pod, container_id)
         if not path or not os.path.exists(path):
             return False
-        # 防自毁: 自身 cgroup 的容器 ID
+        # Self-preservation: own cgroup's container ID
         try:
             with open('/proc/self/cgroup') as f:
                 self_cg = f.read()
@@ -138,7 +138,7 @@ class K8sResponseEngine:
                 start = self_cg.index('cri-containerd-') + 15
                 self_cid = self_cg[start:start + 12]
             if self_cid and self_cid in path:
-                print(f"⚠️ 防自毁: freeze 目标 {path} 是 guard 自身, 拒绝")
+                print(f"⚠️ Self-preservation: freeze target {path} is guard itself, rejected")
                 return False
         except (FileNotFoundError, PermissionError, ValueError):
             pass
@@ -151,17 +151,17 @@ class K8sResponseEngine:
             return False
 
     def _pod_cgroup_path_by_shortid(self, ns, pod, container_id=None):
-        """短 ID → scope (身份冷启动兜底)。
+        """Short ID -> scope (identity cold-start fallback).
 
-        container_id 优先 (可能是短 ID 或完整 ID); 否则 pod 名查 k8s。
+        container_id first (may be short ID or full ID); otherwise look up pod name in k8s.
         """
         import glob
         candidates = []
-        # container_id 本身可能是短 ID (12位) 或完整 ID
+        # container_id itself may be a short ID (12 chars) or full ID
         if container_id and container_id not in ('host', 'unknown'):
             candidates.append(container_id)
         if ns and pod:
-            # 尝试 ns/pod 名 → 查 k8s 拿容器 ID
+            # Try ns/pod name -> query k8s for container ID
             try:
                 p = self._client.read_namespaced_pod(pod, ns)
                 cid = (p.status.container_statuses[0].container_id
@@ -171,7 +171,7 @@ class K8sResponseEngine:
                     candidates.append(full_id)
             except Exception:
                 pass
-        # 短 ID 直试 (pod 参数本身是短 ID)
+        # Direct short ID try (pod arg itself is a short ID)
         if pod and len(pod) == 12 and pod.isalnum():
             candidates.append(pod)
         for cid in candidates:
@@ -183,16 +183,16 @@ class K8sResponseEngine:
         return None
 
     def _pod_cgroup_path_by_uid(self, ns, pod):
-        """按 pod 主容器 ID 定位 cgroup (精确, 非扫 /proc 碰运气)。
+        """Locate cgroup by pod main container ID (exact, rather than scanning /proc by luck).
 
-        之前扫 /proc 会匹配到 exec 辅助进程的 scope (短暂存在),
-        冻结错目标。改为从 k8s API 拿主容器 ID 直接定位。
+        Previously scanning /proc could match short-lived exec helper scopes and freeze the wrong target.
+        Changed to fetching main container ID from k8s API directly.
         """
         try:
             p = self._client.read_namespaced_pod(pod, ns)
             cid = (p.status.container_statuses[0].container_id
                    if p.status.container_statuses else '')
-            # containerID 格式: containerd://<64位ID>
+            # containerID format: containerd://<64-char-ID>
             full_id = cid.split('//')[-1]
             if not full_id:
                 return None
@@ -220,14 +220,14 @@ class K8sResponseEngine:
             return False
 
     def _owner_controller(self, ns, pod):
-        """pod → 控制器 (Deployment/StatefulSet/RS); 裸 pod 返回 None"""
+        """pod -> controller (Deployment/StatefulSet/RS); returns None for bare pod"""
         try:
             p = self._client.read_namespaced_pod(pod, ns)
             for ref in (p.metadata.owner_references or []):
                 kind = ref.kind
                 name = ref.name
                 if kind == 'ReplicaSet':
-                    # RS → Deployment (ownerRef 链)
+                    # RS -> Deployment (ownerRef chain)
                     try:
                         rs = self._apps.read_namespaced_replica_set(name, ns)
                         for rref in (rs.metadata.owner_references or []):
@@ -243,7 +243,7 @@ class K8sResponseEngine:
             return None, None
 
     # -----------------------------------------------------------
-    # 主入口 (同 ResponseEngine 接口)
+    # Main entry point (same interface as ResponseEngine)
     # -----------------------------------------------------------
 
     def handle_alert(self, alert, forced_action=None, ai_confidence=None):
@@ -251,35 +251,35 @@ class K8sResponseEngine:
         container_id = alert['event'].get('container_id', '')
         event_pid = alert['event'].get('pid', 0)
 
-        # 跳过宿主机进程
+        # Skip host processes
         if container_id in ['', 'host', 'unknown']:
-            print(f"[INFO] 跳过宿主机事件(PID={event_pid}),不执行响应")
+            print(f"[INFO] Skipping host event (PID={event_pid}), no response executed")
             return 'skipped_host'
 
-        # 确定响应动作: forced_action 优先, 否则按 severity 查策略
+        # Determine response action: forced_action takes priority, else look up by severity
         if forced_action and forced_action != 'log_only':
             action = forced_action
         else:
             action = self.policy.get(severity, 'log_only')
-        # v0.5.5: 回写实际执行动作 (events.log 此前记的是矩阵建议, 误导排查)
+        # v0.5.5: write back actual executed action (events.log previously recorded matrix suggestion, misleading debugging)
         alert['executed_action'] = action
 
-        # ADR-014: 不可逆动作永远进人工队列
+        # ADR-014: irreversible actions always go to human queue
         if action in self.IRREVERSIBLE_ACTIONS:
-            print(f"\n⏳ [QUEUE] {action} 需要人工确认 "
-                  f"(AI置信度={ai_confidence or 'N/A'})")
+            print(f"\n⏳ [QUEUE] {action} requires human confirmation "
+                  f"(AI confidence={ai_confidence or 'N/A'})")
             return 'queued_human'
 
-        # 冷却检查
+        # Cooldown check
         now = time.time()
         if container_id in self.cooldown:
             if now - self.cooldown[container_id] < self.cooldown_period:
                 remaining = int(self.cooldown_period
                                 - (now - self.cooldown[container_id]))
-                print(f"[SKIP] {container_id} 在冷却期内 (剩余{remaining}秒)")
+                print(f"[SKIP] {container_id} in cooldown ({remaining}s remaining)")
                 return 'skipped_cooldown'
 
-        print(f"\n🛡️  [RESPONSE] 触发自动防御: {severity.upper()} → {action}")
+        print(f"\n🛡️  [RESPONSE] Triggering auto-defense: {severity.upper()} -> {action}")
         ns, pod = self._parse_ns_pod(container_id)
 
         try:
@@ -293,7 +293,7 @@ class K8sResponseEngine:
                         datetime.now().isoformat())
                     print(f"✅ Pod {container_id} FROZEN (cgroup.freeze)")
             elif action == 'isolate_network':
-                # ns/pod 可能因短 ID 解析失败 — 重解析 (短 ID 反查)
+                # ns/pod may have failed to resolve due to short ID — re-resolve (short ID reverse lookup)
                 if not ns or not pod:
                     ns, pod = self._parse_ns_pod(container_id)
                 pod_ip = self._pod_ip(ns, pod)
@@ -306,11 +306,11 @@ class K8sResponseEngine:
                     print(f"✅ Pod {container_id} ISOLATED "
                           f"({backend_name})")
                 else:
-                    # 后端降级也写 annotation (让 Dashboard 可见)
+                    # Also write annotation on backend fallback (so Dashboard can see it)
                     self._patch_annotation(
                         ns, pod, 'guard/isolated',
                         datetime.now().isoformat())
-                    print(f"⚠️ Pod {container_id} 隔离降级 "
+                    print(f"⚠️ Pod {container_id} isolation degraded "
                           f"(annotation-only)")
             elif action == 'kill_process':
                 self.kill_process(container_id, event_pid)
@@ -322,15 +322,15 @@ class K8sResponseEngine:
             self.cooldown[container_id] = now
             return 'executed' if success else 'error'
         except Exception as e:
-            print(f"[ERROR] 响应执行失败: {e}", file=sys.stderr)
+            print(f"[ERROR] Response execution failed: {e}", file=sys.stderr)
             return 'error'
 
     # -----------------------------------------------------------
-    # 动作实现
+    # Action implementations
     # -----------------------------------------------------------
 
     def kill_process(self, container_id, pid):
-        """终止可疑进程 (宿主 PID, 与 Docker 版一致)"""
+        """Terminate suspicious process (host PID, consistent with Docker version)"""
         try:
             os.kill(pid, signal.SIGTERM)
             time.sleep(0.5)
@@ -343,25 +343,25 @@ class K8sResponseEngine:
             self._audit_log(container_id, "KILL_PROCESS",
                             f"Process {pid} terminated")
         except (ProcessLookupError, PermissionError) as e:
-            print(f"⚠️  Process {pid} 终止失败: {e}")
+            print(f"⚠️  Failed to terminate process {pid}: {e}")
 
     def kill_container(self, container_id):
-        """删除 Pod (裸 pod 直接删; Deployment/RS 先 scale 0)"""
+        """Delete Pod (bare pod deleted directly; Deployment/RS scaled to 0 first)"""
         ns, pod = self._parse_ns_pod(container_id)
         if not ns or not pod:
             return
         kind, name = self._owner_controller(ns, pod)
         if kind in ('Deployment', 'StatefulSet'):
-            # 先 scale 0 防控制器秒级重建 (恢复由人工处理)
+            # Scale to 0 first to prevent controller from recreating in seconds (recovery handled manually)
             body = {"spec": {"replicas": 0}}
             try:
                 if kind == 'Deployment':
                     self._apps.patch_namespaced_deployment(name, ns, body)
                 else:
                     self._apps.patch_namespaced_stateful_set(name, ns, body)
-                print(f"⏸️  控制器 {kind} {name} scale 0 (防重建)")
+                print(f"⏸️  Controller {kind} {name} scaled to 0 (preventing recreation)")
             except Exception as e:
-                print(f"⚠️  scale 失败: {e}", file=sys.stderr)
+                print(f"⚠️  scale failed: {e}", file=sys.stderr)
         self._client.delete_namespaced_pod(pod, ns)
         print(f"🔥 Pod {container_id} DELETED")
         self._audit_log(container_id, "KILL_CONTAINER", "Pod deleted")
@@ -391,19 +391,19 @@ class K8sResponseEngine:
             f.write(json.dumps(log_entry) + '\n')
 
     # ---------------------------------------------------------------
-    # v0.6.3 (ADR-050 顺风车 2): NetworkPolicy 孤儿清扫 (防泄漏)
+    # v0.6.3 (ADR-050): NetworkPolicy orphan sweeper (leak prevention)
     # ---------------------------------------------------------------
 
     def start_netpol_sweep(self, interval: float = 30.0):
-        """后台线程周期清扫孤儿隔离策略 (隔离状态下容器被销毁 →
+        """Background thread periodically sweeps orphaned isolation policies (container destroyed
 
-        deny-all netpol 残留)。daemon 线程随进程退出, 无需显式 stop。"""
+        while isolated -> leftover deny-all netpol). Daemon thread exits with process, no explicit stop needed."""
         import threading
         sweeper = threading.Thread(
             target=self._netpol_sweep_loop, args=(interval,),
             name="netpol-sweep", daemon=True)
         sweeper.start()
-        print(f"  [NetPolSweep] 孤儿清扫已启动 (每 {interval}s)")
+        print(f"  [NetPolSweep] Orphan sweeper started (every {interval}s)")
 
     def _netpol_sweep_loop(self, interval: float):
         import time as _t
@@ -413,4 +413,4 @@ class K8sResponseEngine:
                 if hasattr(self._isolation_backend, 'sweep_orphaned'):
                     self._isolation_backend.sweep_orphaned()
             except Exception as e:
-                print(f"  [NetPolSweep] 清扫异常: {e}", file=sys.stderr)
+                print(f"  [NetPolSweep] sweep error: {e}", file=sys.stderr)

@@ -1,8 +1,8 @@
-"""v0.6.5.1 白名单回归测试 —— 续期 (P1) + 非法 valid_until fail-closed (P2)。
+"""v0.6.5.1 whitelist regression tests -- renewal (P1) + malformed valid_until fail-closed (P2).
 
-背景: v0.6.5 的 HTTP e2e (tests/integration/rules_whitelist_e2e.py) 探到两个缺陷:
-- P1: 过期条目会永久挡住同 match 重新加白 (幂等分支不看到期)
-- P2: valid_until 非法格式被 whitelist_list 当作 exp=None → 永不过期 (fail-open)
+Background: v0.6.5 HTTP e2e (tests/integration/rules_whitelist_e2e.py) uncovered two bugs:
+- P1: Expired entries permanently blocked re-whitelisting the same match (idempotent branch ignored expiration)
+- P2: Malformed valid_until was treated as exp=None by whitelist_list -> never expires (fail-open)
 """
 
 import time
@@ -32,12 +32,12 @@ def test_add_then_idempotent_while_active(wl):
     items = [w for w in wl.whitelist_list(active_only=False)
              if w['match'] == 'curl']
     assert len(items) == 1
-    assert items[0]['note'] == 'n1'          # 有效期内不覆盖
+    assert items[0]['note'] == 'n1'          # not overwritten while active
     assert items[0]['active'] is True
 
 
 def test_expired_then_readd_renews_same_id(wl):
-    """P1: 过期后再加同 match 应续期，而不是被旧条目挡住。"""
+    """P1: re-adding the same match after expiration should renew it instead of being blocked by the old entry."""
     ok, wid = wl.whitelist_add('comm', 'curl', _iso(-3600), 'old', 'admin')
     assert ok
     assert wl.whitelist_list(active_only=True) == []
@@ -53,14 +53,14 @@ def test_expired_then_readd_renews_same_id(wl):
 
 
 def test_malformed_valid_until_rejected(wl):
-    """P2: 非法格式写入被拒。"""
+    """P2: writing malformed format is rejected."""
     ok, err = wl.whitelist_add('comm', 'x', 'not-a-date', 'n', 'admin')
     assert ok is False
     assert 'valid_until' in err
 
 
 def test_malformed_entry_treated_expired(wl):
-    """P2: 存量/直写坏时间戳不能 fail-open（不能永久抑制告警）。"""
+    """P2: existing/directly-written bad timestamps must not fail-open (must not suppress alerts forever)."""
     wl._wl_save([{'id': 'bad1', 'kind': 'comm', 'match': 'x',
                   'valid_until': 'garbage', 'note': 'n',
                   'user': 'admin', 'created_at': _iso(0)}])
@@ -76,7 +76,7 @@ def test_empty_valid_until_is_permanent(wl):
     items = wl.whitelist_list(active_only=True)
     assert len(items) == 1 and items[0]['active'] is True
     ok2, wid2 = wl.whitelist_add('container', 'redis', '', 'again', 'admin')
-    assert ok2 and wid2 == wid               # 永久条目幂等
+    assert ok2 and wid2 == wid               # permanent entry is idempotent
 
 
 def test_remove(wl):

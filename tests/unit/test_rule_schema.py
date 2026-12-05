@@ -1,4 +1,4 @@
-"""rule_schema 校验与归一化单测（v0.4.0 规则引擎重构）"""
+"""Unit tests for rule_schema validation and normalization (v0.4.0 rule engine refactoring)"""
 import pytest
 
 from detector.rule_schema import (
@@ -8,15 +8,15 @@ from detector.rule_schema import (
     normalize_ai_rule,
 )
 
-# 新 schema 合法规则示例
+# Examples of valid rules under the new schema
 VALID_RULES = [
-    {  # 纯 not（原 reverse_shell 白名单）
+    {  # pure not (original reverse_shell whitelist)
         "name": "reverse_shell",
         "event_type": "connect",
         "severity": "HIGH",
         "condition": {"not": {"comm": ["dockerd", "containerd", "docker-proxy"]}},
     },
-    {  # all + not(any)（原 procfs_mount_escape）
+    {  # all + not(any) (original procfs_mount_escape)
         "name": "procfs_mount_escape",
         "event_type": "mount",
         "severity": "CRITICAL",
@@ -30,7 +30,7 @@ VALID_RULES = [
             ]
         },
     },
-    {  # 操作符组合
+    {  # operator combination
         "name": "suspicious_exec",
         "event_type": "execve",
         "severity": "MEDIUM",
@@ -42,7 +42,7 @@ VALID_RULES = [
             ]
         },
     },
-    {  # 深度 4 嵌套
+    {  # depth-4 nesting
         "name": "deep_nested",
         "event_type": "openat",
         "severity": "LOW",
@@ -58,42 +58,42 @@ VALID_RULES = [
     },
 ]
 
-# (name, 非法规则) — 校验应 raise RuleValidationError
+# (name, invalid rule) -- validation should raise RuleValidationError
 INVALID_RULES = [
-    ("非 map", ["not_a_dict"]),
-    ("缺 name", {"event_type": "mount", "severity": "HIGH", "condition": {"fstype": "proc"}}),
-    ("name 为空", {"name": "", "event_type": "mount", "severity": "HIGH", "condition": {"fstype": "proc"}}),
-    ("缺 event_type", {"name": "x", "severity": "HIGH", "condition": {"fstype": "proc"}}),
-    ("event_type 非法", {"name": "x", "event_type": "read", "severity": "HIGH", "condition": {"fstype": "proc"}}),
-    ("缺 severity", {"name": "x", "event_type": "mount", "condition": {"fstype": "proc"}}),
-    ("severity 非法", {"name": "x", "event_type": "mount", "severity": "URGENT", "condition": {"fstype": "proc"}}),
-    ("缺 condition", {"name": "x", "event_type": "mount", "severity": "HIGH"}),
-    ("condition 双键", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("non-map", ["not_a_dict"]),
+    ("missing name", {"event_type": "mount", "severity": "HIGH", "condition": {"fstype": "proc"}}),
+    ("empty name", {"name": "", "event_type": "mount", "severity": "HIGH", "condition": {"fstype": "proc"}}),
+    ("missing event_type", {"name": "x", "severity": "HIGH", "condition": {"fstype": "proc"}}),
+    ("invalid event_type", {"name": "x", "event_type": "read", "severity": "HIGH", "condition": {"fstype": "proc"}}),
+    ("missing severity", {"name": "x", "event_type": "mount", "condition": {"fstype": "proc"}}),
+    ("invalid severity", {"name": "x", "event_type": "mount", "severity": "URGENT", "condition": {"fstype": "proc"}}),
+    ("missing condition", {"name": "x", "event_type": "mount", "severity": "HIGH"}),
+    ("dual-key condition", {"name": "x", "event_type": "mount", "severity": "HIGH",
                         "condition": {"fstype": "proc", "comm": "runc"}}),
-    ("condition 未知字段", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("unknown field in condition", {"name": "x", "event_type": "mount", "severity": "HIGH",
                           "condition": {"fs_type": "proc"}}),
-    ("未知操作符", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("unknown operator", {"name": "x", "event_type": "mount", "severity": "HIGH",
                    "condition": {"fstype": {"regex": "p.*"}}}),
-    ("exists 值非 bool", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("non-bool exists value", {"name": "x", "event_type": "mount", "severity": "HIGH",
                           "condition": {"fstype": {"exists": "yes"}}}),
-    ("bitand 值非 int", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("non-int bitand value", {"name": "x", "event_type": "mount", "severity": "HIGH",
                          "condition": {"fstype": {"bitand": "0x200000"}}}),
-    ("空列表", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("empty list", {"name": "x", "event_type": "mount", "severity": "HIGH",
                "condition": {"all": []}}),
-    ("嵌套列表", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("nested list", {"name": "x", "event_type": "mount", "severity": "HIGH",
                  "condition": {"fstype": [["proc"]]}}),
-    ("超深 (6 层)", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("excessive depth (6 levels)", {"name": "x", "event_type": "mount", "severity": "HIGH",
                     "condition": {"all": [{"all": [{"all": [{"all": [
                         {"all": [{"fstype": "proc"}]}]}]}]}]}}),
-    ("condition 内禁 event_type", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("event_type forbidden in condition", {"name": "x", "event_type": "mount", "severity": "HIGH",
                                    "condition": {"event_type": "mount"}}),
-    ("残留 exclude", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("leftover exclude", {"name": "x", "event_type": "mount", "severity": "HIGH",
                       "condition": {"fstype": "proc"}, "exclude": {"comm": ["runc"]}}),
-    ("not 值非节点", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("non-node not value", {"name": "x", "event_type": "mount", "severity": "HIGH",
                       "condition": {"not": ["comm"]}}),
-    ("all 值非列表", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("non-list all value", {"name": "x", "event_type": "mount", "severity": "HIGH",
                       "condition": {"all": {"fstype": "proc"}}}),
-    ("叶子值非法类型", {"name": "x", "event_type": "mount", "severity": "HIGH",
+    ("invalid leaf value type", {"name": "x", "event_type": "mount", "severity": "HIGH",
                        "condition": {"fstype": 1.5}}),
 ]
 
@@ -101,7 +101,7 @@ INVALID_RULES = [
 class TestValidateRule:
     @pytest.mark.parametrize("rule", VALID_RULES)
     def test_valid_rules_pass(self, rule):
-        validate_rule(rule)  # 不 raise
+        validate_rule(rule)  # does not raise
 
     @pytest.mark.parametrize("name,rule", INVALID_RULES, ids=[n for n, _ in INVALID_RULES])
     def test_invalid_rules_raise(self, name, rule):
@@ -125,7 +125,7 @@ class TestValidateRules:
     def test_errors_are_readable(self):
         rules = [INVALID_RULES[9][1]]
         _, msg = validate_rules(rules)[0]
-        assert "未知字段" in msg
+        assert "unknown field" in msg
 
 
 class TestNormalizeAiRule:

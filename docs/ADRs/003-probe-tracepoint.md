@@ -1,28 +1,28 @@
-# ADR-003: 探针方案从 kprobe 回退到 tracepoint
+# ADR-003: Fall Back Probe Mechanism from kprobe to tracepoint
 
-## 状态
-Accepted (v0.1.1) · Superseded by [ADR-033](033-libbpf-core.md) (v0.4.1, CO-RE 迁移)
+## Status
+Accepted (v0.1.1) · Superseded by [ADR-033](033-libbpf-core.md) (v0.4.1, CO-RE migration)
 
-## 背景
-真实特权容器测试中，`docker exec ... mount -t proc proc` 的事件捕获不到，但 runc 的 mount 事件正常。怀疑 kernel 6.8 下 mount 用了新 syscall 路径。
+## Context
+During real privileged container testing, `docker exec ... mount -t proc proc` events could not be captured, whereas `runc`'s mount events worked normally. Suspected that `mount` used a new syscall path under kernel 6.8.
 
-## 验证过程
-单独用 kprobe 计数器测试：
-- kprobe 能触发（0 → 22）
-- 但 `PT_REGS_PARM` 读到的参数全空
+## Verification
+Tested separately using a kprobe counter:
+- kprobe triggered (0 → 22)
+- However, all parameters read via `PT_REGS_PARM` were empty
 
-## 备选方案
-- **方案 A**：改用 kprobe `__x64_sys_mount` + `PT_REGS_PARM`（学习笔记 17-daemonset 的写法）
-- **方案 B**：回退 tracepoint（v0.1.1 已验证 mount 逃逸检测成功）
+## Alternatives
+- **Option A**: Switch to kprobe `__x64_sys_mount` + `PT_REGS_PARM` (pattern from study note 17-daemonset)
+- **Option B**: Fall back to tracepoint (already verified for mount escape detection in v0.1.1)
 
-## 决策
-选择方案 B。实测 `PT_REGS_PARM` 在 kernel 6.8 syscall wrapper 下失效，kprobe 方案弃用并记录在 CHANGELOG。
+## Decision
+Chose Option B. Observed in testing that `PT_REGS_PARM` fails under the kernel 6.8 syscall wrapper; the kprobe approach was deprecated and recorded in CHANGELOG.
 
-## 后果
-- ✅ 兼容性：tracepoint 在 kernel 5.15+ 稳定可用，参数结构由内核定义
-- ❌ 灵活性：tracepoint 参数固定，无法像 kprobe 那样 hook 任意内核函数
-- 📝 教训：内核版本差异是第一手经验，参考代码不一定适配当前内核。v0.4.1 迁移 CO-RE 后仍保留 tracepoint（见 ADR-033），kprobe 路线被彻底放弃
+## Consequences
+- ✅ Compatibility: tracepoints work reliably on kernel 5.15+, with parameter structures defined by the kernel
+- ❌ Flexibility: tracepoint parameters are fixed and cannot hook arbitrary kernel functions like kprobe
+- 📝 Lesson: Kernel version differences are first-hand experience; reference code may not fit the current kernel. After migrating to CO-RE in v0.4.1, tracepoints were still retained (see ADR-033), and the kprobe route was permanently abandoned
 
-## 关联
-- [ADR-033](033-libbpf-core.md)：CO-RE 迁移，supersede 本决策的 BCC 实现载体
-- ADR-001（双仓库策略，预留）：学习笔记与产品仓库分离，本决策来源于学习笔记实验
+## Related
+- [ADR-033](033-libbpf-core.md): CO-RE migration, superseding the BCC implementation carrier of this decision
+- ADR-001 (Dual-repo strategy, reserved): Separation of study notes and product repo; this decision originated from study note experiments

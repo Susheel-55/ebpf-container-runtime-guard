@@ -1,13 +1,13 @@
-# AI Profiles — 多配置管理 (v0.5.7)
-# 复制为 ai_profiles.yaml 并填入你的 API key
-# ai_profiles.yaml 是 gitignored — 切勿提交到仓库
+# AI Profiles — multi-profile management (v0.5.7)
+# Copy to ai_profiles.yaml and fill in your API key
+# ai_profiles.yaml is gitignored — NEVER commit it to the repository
 #
-# 这是 AI 配置的【唯一存储 + 编辑入口】。
-# ai_config.yaml 仅作激活快照 (guard 热加载), 由面板切换自动生成,
-# 不要手动编辑 ai_config.yaml。
+# This is the [sole storage + editing entrypoint] for AI configuration.
+# ai_config.yaml is only an active snapshot (hot-reloaded by guard), auto-generated when switching in the panel;
+# do NOT edit ai_config.yaml manually.
 #
-# 面板设置页支持: 填 name/base_url/api_key → 点「获取模型」→ 从模型
-# 下拉选择 model → 保存配置 → 激活切换 (guard 3s 热加载生效)。
+# Panel Settings page supports: enter name/base_url/api_key -> click "Fetch Models" ->
+# select model from dropdown -> save config -> activate/switch (guard hot-reloads in 3s).
 
 active: "default"
 
@@ -21,7 +21,7 @@ profiles:
     pending_review_threshold: 60   # Confidence 60-85% → queue for human review
                                    # Confidence < 60% → log only
 
-  # 示例: 更多配置 (OpenAI / vLLM / Ollama 任意 OpenAI 兼容端点)
+  # Example: additional profiles (OpenAI / vLLM / Ollama or any OpenAI-compatible endpoint)
   # openai:
   #   base_url: "https://api.openai.com/v1"
   #   api_key: "sk-..."

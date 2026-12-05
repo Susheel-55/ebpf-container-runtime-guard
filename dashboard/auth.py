@@ -16,8 +16,8 @@ Original: Authentication & authorization for the dashboard
 import sys
 from pathlib import Path
 
-# 保证任意运行方式 (streamlit run dashboard/... / pytest / uvicorn)
-# 下都能定位到项目根的 server 包 (与 server/common.py 的 sys.path 模式一致)
+# Ensure any invocation mode (streamlit run dashboard/... / pytest / uvicorn)
+# can locate the root server package (matches server/common.py sys.path pattern)
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)

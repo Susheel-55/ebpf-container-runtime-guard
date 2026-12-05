@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Container identity resolution — PID map, cgroup map, background refresh.
-(v0.5.1: RuntimeBackend 双轨抽象 — Docker / K8s 平行实现, 自动检测)
+(v0.5.1: RuntimeBackend dual-track abstraction — parallel Docker / K8s implementations, auto-detected)
 
 3-tier fallback for container ID resolution:
   Tier 1 — BPF PID→container_id map (kernel-space lookup)
@@ -19,31 +19,31 @@ import docker
 
 
 class RuntimeBackend:
-    """容器运行时后端接口 (v0.5.1)。
+    """Container runtime backend interface (v0.5.1).
 
-    Docker / K8s 平行实现, ContainerIdentity 只依赖此接口——
-    eBPF PID map / cgroup map / 3-tier 回退逻辑与运行时无关。
+    Parallel Docker / K8s implementations; ContainerIdentity only depends on this interface --
+    eBPF PID map / cgroup map / 3-tier fallback logic is runtime-agnostic.
     """
 
     def list_containers(self):
-        """→ [(cid, {name, image})]; cid 为短 ID (12 位)"""
+        """-> [(cid, {name, image})]; cid is short ID (12 chars)"""
         raise NotImplementedError
 
     def events_loop(self, handler, stop_event):
-        """容器启停事件流; handler(cid, name, status) status ∈ start|stop"""
+        """Container lifecycle event stream; handler(cid, name, status) status in start|stop"""
         raise NotImplementedError
 
     def cgroup_path(self, cid):
-        """短 ID → cgroup scope 路径 (None 若不存在)"""
+        """Short ID -> cgroup scope path (None if absent)"""
         raise NotImplementedError
 
     def get_meta(self, cid):
-        """短 ID → {name, image} (冷路径查询)"""
+        """Short ID -> {name, image} (cold-path lookup)"""
         raise NotImplementedError
 
 
 class DockerBackend(RuntimeBackend):
-    """Docker 后端 (现码平移, 零逻辑改动)。"""
+    """Docker backend (ported directly, zero logic change)."""
 
     def __init__(self, docker_client=None):
         self.docker_client = docker_client or docker.from_env()
@@ -83,7 +83,7 @@ class DockerBackend(RuntimeBackend):
                 stop_event.wait(2)
 
     def cgroup_path(self, cid):
-        # Docker v2: 完整 64 位 ID (短 ID 拼不出路径, 用 glob 通配前缀)
+        # Docker v2: full 64-char ID (short ID cannot form path directly; glob prefix)
         import glob as _glob
         matches = _glob.glob(
             f"/sys/fs/cgroup/system.slice/docker-{cid}*.scope")
@@ -100,12 +100,12 @@ class DockerBackend(RuntimeBackend):
 
 
 class K8sBackend(RuntimeBackend):
-    """K8s 后端 (v0.5.1)。
+    """K8s backend (v0.5.1).
 
-    - 容器发现: kubernetes client watch pods (ns/pod/container 信息全)
-    - cgroup 映射: glob /sys/fs/cgroup/kubepods.slice/**/cri-containerd-*.scope
-      (QoS 类变化中间 slice, 通配覆盖; scope 名取 ID 前 12 位)
-    - container_id (eBPF map value) 填 'ns/pod/container' 三件套
+    - Container discovery: kubernetes client watch pods (full ns/pod/container info)
+    - cgroup mapping: glob /sys/fs/cgroup/kubepods.slice/**/cri-containerd-*.scope
+      (QoS class changes intermediate slice, wildcard covers all; scope name uses first 12 chars of ID)
+    - container_id (eBPF map value) stores 'ns/pod/container' tuple
     """
 
     def __init__(self, kubeconfig="/etc/rancher/k3s/k3s.yaml"):
@@ -113,7 +113,7 @@ class K8sBackend(RuntimeBackend):
         from core.kube_utils import load_kubeconfig
         load_kubeconfig(kubeconfig)
         self._client = client.CoreV1Api()
-        self._pod_by_uid = {}   # pod uid -> pod 对象缓存
+        self._pod_by_uid = {}   # pod uid -> pod object cache
         self._refresh_pods()
 
     def _refresh_pods(self):
@@ -127,7 +127,7 @@ class K8sBackend(RuntimeBackend):
 
     def list_containers(self):
         out = []
-        # 从 cgroup 扫描容器 (无 API 依赖兜底), 再补 pod 元数据
+        # Scan containers from cgroup (API-independent fallback), then enrich with pod metadata
         for scope in glob.glob(
                 "/sys/fs/cgroup/kubepods.slice/**/cri-containerd-*.scope",
                 recursive=True):
@@ -137,8 +137,8 @@ class K8sBackend(RuntimeBackend):
         return out
 
     def _meta_for_scope(self, scope):
-        """从 cgroup scope 路径提取 pod uid → 查 pod 名/镜像"""
-        # 路径含 -pod<uid>.slice, uid 用 _ 替 -
+        """Extract pod uid from cgroup scope path -> look up pod name/image"""
+        # Path contains -pod<uid>.slice, with _ replacing - in uid
         import re
         m = re.search(r'-pod([0-9a-f_]+)\.slice', scope)
         if not m:
@@ -146,9 +146,9 @@ class K8sBackend(RuntimeBackend):
         uid = m.group(1).replace('_', '-')
         pod = self._pod_by_uid.get(uid)
         if not pod:
-            # v0.5.6: 缓存只在启动时快照, 之后新增 pod 查不到 → 元数据
-            # (image/name) 恒为 unknown → escalation 升级链失效。实时
-            # 刷新一次再查 (节流 10s, 冷路径频率低)。
+            # v0.5.6: cache was only snapshotted at startup, so newly created pods were not found -> metadata
+            # (image/name) stayed unknown -> escalation chain failed. Refresh once on-demand
+            # (throttled to 10s, low cold-path frequency).
             self._maybe_refresh_pods()
             pod = self._pod_by_uid.get(uid)
         if not pod:
@@ -157,12 +157,12 @@ class K8sBackend(RuntimeBackend):
         name = pod.metadata.name
         image = (pod.spec.containers[0].image if pod.spec.containers
                  else 'unknown')
-        # display = ns/container名 (pod 名含 hash 后缀且长, 重复浪费 64B)
+        # display = ns/name (pod name has long hash suffix; repeating wastes 64B)
         return {'name': f"{ns}/{name}", 'image': image,
                 'display': f"{ns}/{name}"}
 
     def _maybe_refresh_pods(self):
-        """节流刷新 pod 缓存 (未命中时触发, 10s 内不重复 list)。"""
+        """Throttled pod cache refresh (triggered on cache miss, at most once per 10s)."""
         import time as _t
         now = _t.time()
         if now - getattr(self, '_last_pod_refresh', 0) < 10:
@@ -171,7 +171,7 @@ class K8sBackend(RuntimeBackend):
         self._refresh_pods()
 
     def events_loop(self, handler, stop_event):
-        """k8s watch pods (start=pod Running, stop=pod 删除)"""
+        """k8s watch pods (start=pod ADDED, stop=pod DELETED)"""
         from kubernetes import watch
         w = watch.Watch()
         while not stop_event.is_set():
@@ -188,21 +188,21 @@ class K8sBackend(RuntimeBackend):
                         handler(cid, name, 'start')
                     elif event['type'] == 'DELETED':
                         handler(cid, name, 'stop')
-                    # MODIFIED: 忽略 (状态变化不重建映射)
+                    # MODIFIED: ignored (status changes do not rebuild mapping)
             except Exception as e:
                 print(f"  [!] K8s watch error: {e}, reconnecting in 2s",
                       file=sys.stderr)
                 stop_event.wait(2)
 
     def cgroup_path(self, cid):
-        """短 ID → scope 路径 (通配找)"""
+        """Short ID -> scope path (wildcard search)"""
         matches = glob.glob(
             f"/sys/fs/cgroup/kubepods.slice/**/cri-containerd-{cid}*.scope",
             recursive=True)
         return matches[0] if matches else None
 
     def get_meta(self, cid):
-        """短 ID → pod 元数据 (冷路径)"""
+        """Short ID -> pod metadata (cold path)"""
         for scope in glob.glob(
                 f"/sys/fs/cgroup/kubepods.slice/**/cri-containerd-{cid}*.scope",
                 recursive=True):
@@ -211,10 +211,10 @@ class K8sBackend(RuntimeBackend):
 
 
 class RuntimeDetector:
-    """自动探测容器运行时 (v0.5.1)。
+    """Auto-detect container runtime (v0.5.1).
 
-    docker.sock 可连 → DockerBackend; containerd.sock + kubepods.slice
-    存在 → K8sBackend; 显式 --runtime 覆盖。
+    docker.sock reachable -> DockerBackend; containerd.sock + kubepods.slice
+    present -> K8sBackend; explicit --runtime overrides.
     """
 
     @staticmethod
@@ -223,7 +223,7 @@ class RuntimeDetector:
             return DockerBackend()
         if prefer == 'k8s':
             return K8sBackend()
-        # auto: Docker 优先 (现有场景), K8s 兜底
+        # auto: Docker preferred (existing scenarios), K8s fallback
         try:
             docker.from_env().ping()
             return DockerBackend()
@@ -249,7 +249,7 @@ class ContainerIdentity:
         self._id_to_name = {}         # short_id/display -> container name
         self._id_to_image = {}        # short_id -> image tag
         self._short_to_display_map = {}  # short_id -> display (K8s: ns/pod)
-        self._host_cgroup_cache = set()  # 已确认宿主 cgroup_id (避免重复 stat)
+        self._host_cgroup_cache = set()  # Confirmed host cgroup_ids (avoids repeated stat)
 
         self._stop_refresh = threading.Event()
         self._refresh_thread = threading.Thread(
@@ -258,12 +258,12 @@ class ContainerIdentity:
             target=self._events_loop, daemon=True)
 
     def resolve_by_cgroup(self, cgroup_id: int) -> str:
-        """cgroup_id(inode) → 容器 display — 事件原子捕获值, 不依赖进程存活。
+        """cgroup_id(inode) -> container display — atomically captured event value, independent of process liveness.
 
-        v0.5.5: 秒退进程(exec 的 mount/cat/echo)在用户态处理时 /proc 已
-        不可读 → resolve 兜底失败标 host → 规则跳过。cgroup_id 是内核侧
-        捕获的 scope inode, 与 os.stat(scope).st_ino 一致 (cgroup v2 kernfs)。
-        冷窗口 cgroup_map 未建时现场遍历 scope 补 map。
+        v0.5.5: short-lived processes (exec'd mount/cat/echo) already exited by user-space processing so /proc
+        is unreadable -> resolve fallback failed and marked host -> rule skipped. cgroup_id is the kernel-side
+        captured scope inode, matching os.stat(scope).st_ino (cgroup v2 kernfs).
+        During cold window when cgroup_map is unbuilt, scan scopes on-the-fly to populate map.
         """
         if not cgroup_id or cgroup_id in self._host_cgroup_cache:
             return 'host'
@@ -321,15 +321,15 @@ class ContainerIdentity:
         # Tier 2: /proc/<pid>/cgroup
         if pid > 0:
             short_id = self._resolve_via_proc(pid)
-            # K8s: 短 ID → display (ns/pod); Docker: 短 ID 即最终值
+            # K8s: short ID -> display (ns/pod); Docker: short ID is final value
             return self._short_to_display(short_id)
 
         return 'host'
 
     def _short_to_display(self, short_id):
-        """短 ID → display (K8s: ns/pod; Docker: 短 ID)。
+        """Short ID -> display (K8s: ns/pod; Docker: short ID).
 
-        map 未命中时查 backend 兜底 (新 pod 冷启动窗口)。
+        Falls back to querying backend on map miss (new pod cold-start window).
         """
         if short_id in ('host', 'unknown'):
             return short_id
@@ -361,10 +361,10 @@ class ContainerIdentity:
         return name
 
     def _display_to_short(self, container_id: str) -> str:
-        """display (ns/pod) → 短 ID 反查 (v0.5.6)。
+        """display (ns/pod) -> short ID reverse lookup (v0.5.6).
 
-        k8s 模式 raw_cid 可能是 display, backend.get_meta 需短 ID —
-        不反查则 image/name 恒空 → escalation 升级链失效。
+        In k8s mode raw_cid may be display, while backend.get_meta requires short ID —
+        without reverse lookup, image/name stay empty -> escalation chain breaks.
         """
         for sid, disp in self._short_to_display_map.items():
             if disp == container_id:
@@ -426,12 +426,12 @@ class ContainerIdentity:
         # Update BPF PID map (may fail if process not ready — polling handles)
         try:
             meta = self.backend.get_meta(short_id)
-            # K8s: display = ns/pod/container; Docker: 短 ID
+            # K8s: display = ns/pod/container; Docker: short ID
             display = meta.get('display', short_id)
             ContainerId = self.bpf['container_map'].Leaf
             entry = ContainerId()
             entry.id = display.encode('utf-8')
-            # 找不到精确 PID 时靠轮询 — 这里用全局扫描的简化 (轮询兜底)
+            # Rely on polling when exact PID is not found — simplified global scan (polling fallback)
         except Exception:
             pass  # not ready yet — polling will handle
 
@@ -469,7 +469,7 @@ class ContainerIdentity:
             mapped = 0
             for cid, meta in containers:
                 try:
-                    # 全扫 /proc 找容器进程 (K8s/Docker 通用: cgroup 匹配)
+                    # Full /proc scan for container processes (K8s/Docker universal: cgroup match)
                     pids = self._pids_in_cgroup(self.backend.cgroup_path(cid))
                 except Exception:
                     continue
@@ -480,9 +480,9 @@ class ContainerIdentity:
                 for pid in pids:
                     self.bpf['container_map'][ct.c_uint32(pid)] = entry
                     mapped += 1
-            # v0.6.3 (ADR-050 顺风车, 日志可读性): 只在启动首轮打印 —
-            # 每 5s 刷新重复打印会把初始账号密码行等启动输出淹没
-            # (v0.6.2.1 白屏排查实测: 148 行日志中 120+ 行是 PID map 刷屏)
+            # v0.6.3 (ADR-050, log readability): only print on first startup round —
+            # printing every 5s would drown out startup output like initial account credentials
+            # (v0.6.2.1 blank screen debugging: 120+ out of 148 log lines were PID map spam)
             if not getattr(self, '_pid_map_first_print', False):
                 print(f"  [Map] PID map: {mapped} processes "
                       f"across {len(containers)} containers")
@@ -492,12 +492,11 @@ class ContainerIdentity:
 
     @staticmethod
     def _pids_in_cgroup(cgroup_path):
-        """cgroup scope 路径 → 容器内全部 PID (扫描 cgroup.procs / 子任务)。
+        """cgroup scope path -> all PIDs inside container (scan /proc/<pid>/cgroup).
 
-        v0.5.5 修复: 之前忽略 cgroup_path 参数, 只要 /proc/<pid>/cgroup 含
-        任意 cri-containerd/docker scope 就归入当前容器 → 每个容器分到全量
-        容器进程, PID map 张冠李戴 (exec 进程标成别的容器/直接标 host)。
-        现在按本容器的 scope 名精确匹配。
+        v0.5.5 fix: previously ignored cgroup_path arg and matched any cri-containerd/docker scope in
+        /proc/<pid>/cgroup -> every container got all container processes, misattributing PIDs in PID map
+        (exec processes tagged as wrong container or host). Now matches by this container's exact scope name.
         """
         if not cgroup_path or not os.path.exists(cgroup_path):
             return []
@@ -520,11 +519,11 @@ class ContainerIdentity:
         return pids
 
     def _build_cgroup_map(self):
-        """Build cgroup_inode → (display_id, name) mapping.
+        """Build cgroup_inode -> (display_id, name) mapping.
 
-        display_id: K8s 下是 ns/pod (可读), Docker 下是短 ID (兼容)。
-        v0.5.5: 先建新表再原子换入 — 旧实现清空后重建, 事件回调并发读
-        会看到空表, tier-1 cgroup 兜底失效 → 短命进程事件丢失。
+        display_id: ns/pod (readable) under K8s, short ID (compatible) under Docker.
+        v0.5.5: build new dict first then swap atomically — old code cleared then rebuilt,
+        causing concurrent event callbacks to see an empty table and miss tier-1 cgroup fallback -> short-lived process events lost.
         """
         new_map = {}
         new_id_to_name = {}

@@ -1,11 +1,11 @@
 name: Release
 
-# 决策 #48 教训在 workflow 里固化：
-#   - tag 存在 ≠ release 已发 — 本 job 用 action-gh-release 发 release
-#   - 发完由 owner 确认 published_at 存在（人工收尾）
-# 镜像 tag 对齐 git tag: ghcr.io/<repo>:v0.6.x
-# v0.6.2（ADR-049）双证据链：镜像层 trivy + 依赖层 trivy fs（vuln,secret），
-#   各自独立门槛（CRITICAL/HIGH + ignore-unfixed），json 报告随 release 附件
+# Decision #48 lessons codified in the workflow:
+#   - tag exists != release published — this job uses action-gh-release to publish the release
+#   - after publishing, the owner confirms published_at exists (manual wrap-up)
+# Image tag aligned with git tag: ghcr.io/<repo>:v0.6.x
+# v0.6.2 (ADR-049) dual evidence chain: image-layer trivy + dependency-layer trivy fs (vuln,secret),
+#   with independent gates (CRITICAL/HIGH + ignore-unfixed); json reports attached to release
 
 on:
   push:
@@ -93,7 +93,7 @@ jobs:
           format: json
           output: trivy-fs-report.${{ github.ref_name }}.json
 
-      - name: GitHub Release (决策 #48: 发完确认 published_at)
+      - name: GitHub Release (Decision #48: confirm published_at after publishing)
         uses: softprops/action-gh-release@v2
         with:
           files: |

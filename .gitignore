@@ -40,8 +40,8 @@ Thumbs.db
 *.bpf.o
 vmlinux.h
 
-# .build/: 仅发布产物（CO-RE 预编译 .o）入库 — 镜像 CI 需要（与 deploy/libbpf/*.so 先例一致）
-# vmlinux.h 仍不入库（编译期文件，本机 BTF 生成）
+# .build/: only release artifacts (precompiled CO-RE .o) are committed — required by image CI (consistent with deploy/libbpf/*.so)
+# vmlinux.h remains untracked (compile-time file generated from local BTF)
 .build/*
 !.build/escape-detect.bpf.o
 !.build/xdp-block.bpf.o
@@ -74,7 +74,7 @@ config/tokens.yaml
 auth_audit.log
 behaviors.log
 tests/parity/.bcc_v040.c
-# deploy/libbpf/: vendored 运行时 .so（ctypes 加载 + 镜像 COPY）— 随库提交，CI 独立构建必需
+# deploy/libbpf/: vendored runtime .so (ctypes loading + image COPY) — committed to repo, required for standalone CI builds
 
-# 本地凭据备份 (含密码哈希) — 不入库
+# Local credential backups (contain password hashes) — never commit
 config/users.yaml.bak*

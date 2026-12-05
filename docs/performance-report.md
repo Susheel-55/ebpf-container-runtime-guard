@@ -1,35 +1,35 @@
-# eBPF Container Guard — 性能压测报告 v0.4.3（2026-08-14，数据修正版）
+# eBPF Container Guard — Performance Benchmark Report v0.4.3 (2026-08-14, Corrected Data)
 
-> 工具: `tools/bench_openat.py` v2（逐事件配对延迟 + 阶梯模式）
-> 方法论修正：v0.4.3 初版延迟用"落盘时间 − 注入窗口起点"是度量假象（注入分布污染），
-> 本版改为**逐事件配对**（behaviors.log 按序 = 注入按序），延迟为真实端到端值。
+> Tool: `tools/bench_openat.py` v2 (per-event paired latency + ladder mode)
+> Methodology fix: The initial v0.4.3 latency used "disk flush time − injection window start", which was a measurement artifact (injection distribution pollution).
+> This version switches to **per-event pairing** (`behaviors.log` order = injection order), so latency reflects true end-to-end values.
 
-## 环境
+## Environment
 
-| 项 | 值 |
+| Item | Value |
 |----|----|
-| 操作系统 | Ubuntu 22.04 LTS |
-| 内核 | 6.8.0-136-generic（CONFIG_DEBUG_INFO_BTF=y） |
-| eBPF | libbpf 1.8.0（CO-RE），6 探针，ringbuf 1MB |
-| CPU | 4 核（VMware 虚拟机） |
-| 内存 | 7.7 GiB |
-| 容器运行时 | Docker（压测时 0 容器） |
-| AI 研判 | 关闭（无 API key） |
+| OS | Ubuntu 22.04 LTS |
+| Kernel | 6.8.0-136-generic (`CONFIG_DEBUG_INFO_BTF=y`) |
+| eBPF | libbpf 1.8.0 (CO-RE), 6 probes, ringbuf 1MB |
+| CPU | 4 cores (VMware VM) |
+| Memory | 7.7 GiB |
+| Container Runtime | Docker (0 containers during benchmark) |
+| AI Analysis | Disabled (no API key) |
 
-## 方法
+## Methodology
 
-- 注入: `os.open('/etc/shadow', O_RDONLY)` 循环，速率可控
-- **逐事件配对延迟**: 注入时记每事件 wall 时间戳，behaviors.log 中同 comm(openat)+同路径 按序配对——延迟 = 落盘时间 − 对应注入时间
-- 丢失率: 注入 N vs 窗口内匹配数
-- CPU: /proc/<guard本体PID>/stat utime+stime 差分（guard 本体，非 sudo 包装进程）
-- 阶梯: 1K→3K→5K→8K→10K 每档落盘（后补测 15K/25K/40K/50K 找极限）
+- Injection: `os.open('/etc/shadow', O_RDONLY)` loop with controllable rate
+- **Per-event paired latency**: Record wall-clock timestamp per event on injection, pair in order with matching `comm(openat)` + path in `behaviors.log` — latency = disk flush time − corresponding injection time
+- Loss rate: Injected N vs matched count within window
+- CPU: `/proc/<guard_main_PID>/stat` `utime+stime` delta (guard main process, not the `sudo` wrapper process)
+- Ladder: 1K→3K→5K→8K→10K flushed per tier (extended with 15K/25K/40K/50K to find the limit)
 
-## 结果
+## Results
 
-### 丢失率与延迟（逐事件配对）
+### Loss Rate & Latency (Per-Event Paired)
 
-| 速率 (ev/s) | 注入 | 丢失率 | 延迟 p50 | p95 | max |
-|-------------|------|--------|----------|-----|-----|
+| Rate (ev/s) | Injected | Loss Rate | Latency p50 | p95 | max |
+|-------------|----------|-----------|-------------|-----|-----|
 | 2000 | 1000 | 0% | 58ms | 96ms | 101ms |
 | 2000 | 3000 | 0% | 52ms | 96ms | 101ms |
 | 2500 | 5000 | 0% | 54ms | 96ms | 102ms |
@@ -40,33 +40,33 @@
 | 20000 | 40000 | **0%** | 53ms | 101ms | 119ms |
 | 25000 | 50000 | **0.09%** (45/50000) | 62ms | 106ms | 118ms |
 
-### CPU 占用
+### CPU Usage
 
-| 速率 | CPU 增量 |
-|------|----------|
-| 空闲基线 | 0.3-0.5% |
-| 全部档位 | -1.2% ~ +0.7%（**噪声范围内，<1%**） |
+| Rate | CPU Delta |
+|------|-----------|
+| Idle baseline | 0.3-0.5% |
+| All tiers | -1.2% ~ +0.7% (**within noise floor, <1%**) |
 
-## 分析
+## Analysis
 
-1. **零丢失至 40K ev/s**：ringbuf 1MB 消费跟得上——guard 每 poll(100ms) 可排空 1MB（约 2400 条），注入 20K/s 时 100ms 窗口 2000 条 < 上限
-2. **真实丢包阈值 ≈50K ev/s**（0.09%）——远超 README 宣称场景（容器逃逸事件实际 <100/s）
-3. **真实延迟 52-58ms**（p50）：由 poll(100ms) 粒度主导，符合预期——**v0.4.3 初版 1.67s 是度量假象**（注入分布污染）
-4. **CPU 增量 <1%（噪声内）**：guard 热路径（ctypes 解析 + 字典匹配）开销极低；初版"≈0%"结论成立但数据是噪声——真实信号在高速率下仍未超过噪声（证明开销确实小）
-5. **behavior_log IO 影响**：p95 96-113ms 与 0.09% 丢失在 50K 时出现——IO 排队在极高速率才成为瓶颈；正常场景无感
+1. **Zero loss up to 40K ev/s**: The 1MB ringbuf consumer keeps up—guard drains 1MB (approx. 2400 events) per `poll(100ms)`; at 20K/s injection, a 100ms window has 2000 events < limit
+2. **True drop threshold ≈50K ev/s** (0.09%)—far exceeding the scenario claimed in README (actual container escape events <100/s)
+3. **True latency 52-58ms** (p50): Dominated by `poll(100ms)` granularity, as expected—**the initial v0.4.3 figure of 1.67s was a measurement artifact** (injection distribution pollution)
+4. **CPU delta <1% (within noise)**: Guard hot path (ctypes parsing + dict lookup) has extremely low overhead; the initial "≈0%" conclusion holds though the raw data was noisy—the true signal at high rates still does not exceed the noise floor (proving overhead is genuinely small)
+5. **`behavior_log` I/O impact**: p95 of 96-113ms and 0.09% loss appear at 50K—I/O queuing only becomes a bottleneck at extreme rates; imperceptible in normal scenarios
 
-## 局限
+## Limitations
 
-- 4 核自压测：注入进程与 guard 抢 CPU，噪声 ±1%（报告注明）
-- 延迟含 poll 粒度下限（50-100ms），非探针本身延迟（探针微秒级）
-- CPU 采样 0.5s 间隔，瞬时尖峰可能漏采
+- 4-core self-benchmark: Injection process competes with guard for CPU, noise ±1% (noted in report)
+- Latency includes the poll granularity lower bound (50-100ms), not the probe latency itself (which is microsecond-level)
+- CPU sampling at 0.5s intervals may miss transient spikes
 
-## 复现
+## Reproduction
 
 ```bash
 make build
-sudo python3 -u main.py &            # 记 guard 本体 PID（ps aux | grep main.py 取 python3 行）
+sudo python3 -u main.py &            # Note guard main PID (ps aux | grep main.py, take the python3 line)
 sudo rm -f behaviors.log
-sudo python3 tools/bench_openat.py --pid <guard本体PID> --ladder
-# 单档: sudo python3 tools/bench_openat.py --pid <PID> --count 40000 --rate 20000
+sudo python3 tools/bench_openat.py --pid <guard_main_PID> --ladder
+# Single tier: sudo python3 tools/bench_openat.py --pid <PID> --count 40000 --rate 20000
 ```

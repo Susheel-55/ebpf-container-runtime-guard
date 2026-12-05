@@ -1,78 +1,45 @@
-# ADR-052: 规则管理闭环 + 临时白名单（rules.yaml 单一权威源统一重写）
+# ADR-052: Rule Management Loop + Temporary Whitelist (Unified Full Rewrite of `rules.yaml` Single Source of Truth)
 
-## 状态
-Accepted (v0.6.5) — 2026-09-08 单机 e2e 验收通过（登录 → 规则增删改 →
-白名单增删 → 整文件 YAML 始终可解析）+ 179 项单测 + 渲染级门禁 66/66 后转正。
+## Status
+Accepted (v0.6.5) — Promoted on 2026-09-08 after standalone E2E acceptance passed (login → rule CRUD → whitelist CRUD → whole-file YAML always parseable) + 179 unit tests + 66/66 render-level gate checks.
 
-## 背景
-bp_v06x v0.6.5 = 「**规则管理 + 白名单**」。此前规则只可**追加**（`POST
-/api/rules`），架构上存在两个缺口：
+## Context
+`bp_v06x` v0.6.5 = "**Rule Management + Whitelist**." Previously, rules could only be **appended** (`POST /api/rules`), leaving two architectural gaps:
+- **Rules could not be edited or deleted**: mistakenly added or poorly tuned rules stayed in `rules.yaml`, preventing ops from converging the ruleset
+- **Alerts could only be suppressed globally**: there was no fine-grained temporary exemption for "known benign containers / commands," forcing global detection disablement. `dismissed` (false positive) and `ignored` (known exemption) semantics were conflated, preventing AI baseline learning from distinguishing "this behavior is normal for this container" vs. "known risk exempted"
 
-- **规则不可改不可删**：误录入、命中率差的规则只能留在 rules.yaml，
-  运维无法收敛规则集
-- **告警只能全量压**：对「已知正常的容器 / 命令」没有细粒度临时豁免手段，
-  只能全局关检测。dismissed(误报) 与 ignored(已知豁免) 语义混在一起，
-  AI 基线学习分不清「此容器此行为正常」vs「已知风险豁免」
+Meanwhile, E2E testing uncovered a **deep crack**: `rules.yaml` is the **single source of truth** shared by `server` and `dashboard`, yet both copies of `append_rule_to_yaml` simply "appended a `  - name:` block at the end of the file"—this worked on indented-style files with multiple existing rules, but once `update_rule`/`remove_rule` **rewrote the whole file in column-0 style** via `yaml.safe_dump`, the appended `  -` was parsed as a **nested block** under the previous rule, rendering the entire file unparseable → all detection rules failed. Unit tests only covered "appending to an empty file," missing the real-world scenario.
 
-同时在 e2e 测试中发现一个**深层裂缝**：rules.yaml 是 server 与 dashboard
-共用的**单一权威源**，但两份 `append_rule_to_yaml` 都是「行尾拼一个
-`  - name:` 块」——对**已存在多条规则**的缩进风格文件没问题，可一旦
-文件被 `update_rule/remove_rule` 用 `yaml.safe_dump` **全量重写为列0风格**，
-行尾 `  -` 就被解析为上一规则的**嵌套块**，整文件不可读 → 检测规则全部
-失效。单测只覆盖「空文件追加」，漏掉真实场景。
+## Solution
 
-## 方案
+### Rule Management Loop (API)
+- `PUT /api/rules/{name}` to update by name, `DELETE /api/rules/{name}` to delete by name (`write_op` role); full rewrite of `rules.yaml` while **preserving entry order**, 3s hot-reload, all changes logged to `rules_audit.log` for traceability
+- Pre-save `normalize` + `schema` validation identical to `append` (same rule engine pipeline, ensuring edited rules remain consumable by the detection layer)
 
-### 规则管理闭环（API）
-- `PUT /api/rules/{name}` 按名改、`DELETE /api/rules/{name}` 按名删
-  （write_op 角色）；全量重写 rules.yaml 且**保持条目顺序**，热重载 3s 生效，
-  改动全量写 rules_audit.log 溯源
-- 入库前置 normalize + schema 校验与 append 完全一致（同一规则引擎管线，
-  保证改后仍可被检测层消费）
+### Temporary Whitelist (Rules Page Subsection)
+- `POST /api/whitelist` / `DELETE /api/whitelist/{id}`; `kind=comm|container` + `valid_until` **auto-expires** to resume alerting; **idempotent** on identical match without duplicating entries
+- Guard detection layer checks `whitelist_active_until` on rule hit and suppresses alerts for that event within the validity window
+- Semantic separation: whitelist audit distinguishes **`dismissed` (false positive) / `ignored` (known risk exemption)**, recorded separately for AI baseline learning—"this container behavior is normal" vs. "known attack exempted" are two different facts, and mixing them skews the baseline
 
-### 临时白名单（规则页子区）
-- `POST /api/whitelist` / `DELETE /api/whitelist/{id}`；`kind=comm|container` +
-  `valid_until` **到期自动失效**恢复告警；同 match **幂等**不重复入库
-- guard 检出层命中检测时查 `whitelist_active_until`，有效期内抑制该事件告警
-- 语义分离：白名单留痕区分 **dismissed(误报) / ignored(已知风险豁免)**，
-  分两类记录供 AI 基线学习——「该容器此行为正常」vs「已知攻击豁免」是
-  两种不同的事实，混存会让基线学歪
+### `rules.yaml` Single Source of Truth → Unified Full Rewrite
+- Fix: `append_rule_to_yaml` (in both `server` **and** `dashboard`) changed to **read-modify-dump full rewrite**, isomorphic with `update`/`delete`—regardless of whether the current file is indented or column-0 style, output is consistently parseable, eliminating mixed-indentation breakage
+- Regression test added for "appending to a **non-empty** file" (old tests only tested empty files, missing this bug); also asserts coexistence of old and new rules without corrupting existing rule fields
 
-### rules.yaml 单一权威源 → 全量重写统一
-- 修复：`append_rule_to_yaml`（server **和** dashboard 两处）改为
-  **read-modify-dump 全量重写**，与 update/delete 同构——无论当前文件是
-  缩进风格还是列0风格，输出恒定可解析，不会再出现混合缩进断裂
-- 回归测试补「向**非空**文件追加」场景（旧测试只测空文件，故漏网）；
-  同时断言新旧规则并存且原规则字段不被破坏
+## Consequences
+- ✅ Ruleset can converge (edit/delete), with full-chain audit trail preserved for all changes
+- ✅ Fine-grained temporary exemption: container-level / command-level suppression replaces "global detection toggle," auto-resuming on expiry
+- ✅ `dismissed`/`ignored` split gives AI baseline learning clean positive/negative sample boundaries
+- ✅ Both write paths to shared `rules.yaml` converge on the same semantics, structurally preventing YAML breakage incidents (unparseable file → all rules failing)
+- ❌ Full rewrite is slightly slower on large files (currently 12 rules, negligible); concurrent edits are still mitigated by the operational convention of "not editing from both panels simultaneously"
+- 📝 Whitelist and `decisions.log`'s `ignored` are two independent implementations (guard detection checks whitelist, panel verdicts go to decisions)—semantically aligned but stored separately; definitions will need to be unified in v0.6.7's 6-layer audit
 
-## 后果
-- ✅ 规则集可收敛（改/删），改动全链路留痕延续
-- ✅ 细粒度临时豁免：容器级/命令级抑制替代「全局开关检测」，到期自动恢复
-- ✅ dismissed/ignored 分流让 AI 基线学习的正负样本边界清晰
-- ✅ 共享 rules.yaml 的两套写路径收敛为同一种语义，YAML 断裂类事故
-  （整文件不可读 → 全部规则失效）在结构上不可能再发生
-- ❌ 全量重写在文件大时略慢（当前 12 规则，可忽略）；已确认的并发
-  写场景仍由「两面板不同时编辑」的运维约定兜底
-- 📝 白名单与 decisions.log 的 ignored 是两条独立实现（guard 检出层查
-  whitelist，面板判决走 decisions）——语义同源但落点不同，v0.6.7 六层
-  审计统一时需合并口径
+## Follow-up Fix (v0.6.5.1, 2026-09-17)
 
-## 后续修复（v0.6.5.1，2026-09-17）
+On the first full run of HTTP E2E (`tests/integration/rules_whitelist_e2e.py`), two defects were caught and fixed at the **whitelist boundary**:
+- **Expired entries could not be renewed**: `whitelist_add`'s idempotency branch only compared `kind+match` without checking expiry → expired entries permanently occupied the slot. Changed to **idempotent only for still-valid entries**, renewing expired entries under the original `id` (audited as `renew_whitelist`).
+- **Invalid `valid_until` failed open**: parse failure was treated as "never expires" → a malformed timestamp suppressed alerts forever. Changed to **fail-closed**: `whitelist_parse_until` parses uniformly, invalid values are treated as "expired," and the API layer validates and returns 400 (empty string still = permanent).
 
-HTTP 端到端（`tests/integration/rules_whitelist_e2e.py`）首次跑通时，在**白名单
-边界**探到两个缺陷并修复：
+**Lesson**: Time-based semantics like "auto-expire" must be enforced at both the **write ingress** (format validation) and the **read egress** (fail-closed on parse failure)—fixing only one side leaves fail-open or permanent-slot-occupation cracks.
 
-- **过期不可续期**：`whitelist_add` 的幂等分支只比对 `kind+match`，不看到期 →
-  过期条目永久占位。改为**仅仍有效的条目幂等**，已过期则用原 id 续期
-  （审计记 `renew_whitelist`）。
-- **非法 `valid_until` fail-open**：解析失败被当作「永不过期」→ 一个写坏的
-  时间戳让白名单永久抑制告警。改为 **fail-closed**：`whitelist_parse_until`
-  统一解析，非法按「已过期」处理，API 层校验返回 400（空串仍= 永久）。
-
-**教训**：「到期自动失效」这类时间语义必须同时管住**写入口**（格式校验）与
-**读出口**（解析失败必须 fail-closed）——只修一处会留下 fail-open 与永久占位
-两条裂缝。
-
-## 关联
-- ADR-032（规则引擎条件树）、ADR-051（资产确认闭环——白名单沿用
-  “子区可管理 + 统一留痕”的交互范式）、决策 #48/#51（审计链与渲染级门禁）
+## Related
+- ADR-032 (Rule engine condition tree), ADR-051 (Asset confirmation loop — whitelist follows the "manageable subsection + unified audit" UX paradigm), Decisions #48/#51 (Audit chain & render-level gate)

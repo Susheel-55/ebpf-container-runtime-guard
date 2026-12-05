@@ -11,13 +11,13 @@ from detector.rule_schema import (
 
 
 def _op_glob(actual, pattern):
-    # 精确匹配优先——fnmatch 把 [2:INIT] 当字符集 (v0.3.11 修复)
+    # Exact match first — fnmatch treats [2:INIT] as a character class (fixed in v0.3.11)
     if actual == pattern:
         return True
     return fnmatch.fnmatch(actual, pattern)
 
 
-# 叶子操作符 (v0.4.0): 入参为 str(actual) 与校验过的操作符值
+# Leaf operators (v0.4.0): inputs are str(actual) and validated operator value
 _LEAF_OPS = {
     "neq": lambda a, v: a not in v if isinstance(v, list) else a != v,
     "startswith": lambda a, v: a.startswith(v),
@@ -33,12 +33,12 @@ class EscapeDetector:
         self.rules = []
         self.rule_index = {}
         self.reload()
-        print(f"[Detector] 已加载 {len(self.rules)} 条规则")
+        print(f"[Detector] Loaded {len(self.rules)} rules")
 
     def reload(self):
-        """热加载规则文件（v0.3.3）— 修改 rules.yaml 后无需重启
+        """Hot-reload rules file (v0.3.3) — no restart needed after editing rules.yaml
 
-        v0.4.0: 加载前先 schema 校验; 校验失败保留现有规则集, 避免热加载清空规则
+        v0.4.0: validate schema before loading; keep existing ruleset on failure to avoid clearing rules
         """
         with open(self.rules_file, 'r') as f:
             new_rules = yaml.safe_load(f).get('rules', [])
@@ -46,13 +46,13 @@ class EscapeDetector:
         if errors:
             idx, msg = errors[0]
             if not self.rules:
-                raise RuleValidationError(f"规则校验失败 (第 {idx} 条): {msg}")
-            print(f"[Detector] ⚠️ 规则校验失败，保留现有 {len(self.rules)} 条规则: "
-                  f"{len(errors)} 处错误, 例: 第 {idx} 条 {msg}")
+                raise RuleValidationError(f"Rule validation failed (rule #{idx}): {msg}")
+            print(f"[Detector] ⚠️ Rule validation failed, keeping {len(self.rules)} existing rules: "
+                  f"{len(errors)} error(s), e.g. rule #{idx} {msg}")
             return
         self.rules = new_rules
         self.rule_index = self._build_rule_index(new_rules)
-        print(f"[Detector] 规则已重载: {len(self.rules)} 条")
+        print(f"[Detector] Rules reloaded: {len(self.rules)} rules")
 
     def _build_rule_index(self, rules):
         index = {}
@@ -74,7 +74,7 @@ class EscapeDetector:
         return matched
 
     def _eval_node(self, node, event):
-        """递归求值条件树。节点为单键 dict (由 rule_schema 保证)。"""
+        """Recursively evaluate condition tree. Node is a single-key dict (guaranteed by rule_schema)."""
         (key, val), = node.items()
         if key == 'all':
             return all(self._eval_node(n, event) for n in val)
@@ -85,13 +85,13 @@ class EscapeDetector:
         return self._match_leaf(key, val, event)
 
     def _match_leaf(self, field, spec, event):
-        """叶子匹配: 标量精确 | 列表 OR (元素可为标量或操作符) | 单键操作符"""
+        """Leaf match: scalar exact | list OR (elements can be scalar or operator) | single-key operator"""
         if isinstance(spec, dict):
             (op, v), = spec.items()
             if op == 'exists':
                 return (field in event) == v
             if op == 'bitand':
-                # 位包含检查 (v0.4.2): 值须为 int, 事件字段与掩码按位与非零
+                # Bitwise inclusion check (v0.4.2): value must be int, event field & mask != 0
                 return isinstance(v, int) and isinstance(
                     event.get(field), int) and (v & event[field]) != 0
             if field not in event:
@@ -134,20 +134,20 @@ def print_alert(alert):
     BG_RED = '\033[101m'
     sev = alert['severity']
     color = BG_RED if sev == 'CRITICAL' else RED
-    print(f"\n{color}🚨 安全告警 - {sev} 级别 {RESET}")
+    print(f"\n{color}🚨 Security Alert - {sev} Level {RESET}")
     print(f"{RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{RESET}")
-    print(f"{RED}规则: {alert['rule_name']}{RESET}")
-    print(f"{RED}描述: {alert['description']}{RESET}")
+    print(f"{RED}Rule: {alert['rule_name']}{RESET}")
+    print(f"{RED}Description: {alert['description']}{RESET}")
     evt = alert['event']
-    print(f"{RED}容器: {evt.get('container_id', 'unknown')}{RESET}")
-    print(f"{RED}进程: {evt.get('pid')} ({evt.get('comm')}){RESET}")
+    print(f"{RED}Container: {evt.get('container_id', 'unknown')}{RESET}")
+    print(f"{RED}Process: {evt.get('pid')} ({evt.get('comm')}){RESET}")
     if 'fstype' in evt:
-        print(f"{RED}文件系统: {evt['fstype']} -> 目标: {evt.get('target_path')}{RESET}")
+        print(f"{RED}Filesystem: {evt['fstype']} -> Target: {evt.get('target_path')}{RESET}")
     if 'request' in evt:
-        print(f"{RED}Ptrace请求: {evt['request']} -> 目标PID: {evt.get('target_pid')}{RESET}")
-    # 🚀 留给读者的作业扩展：在告警中显示 openat 的路径
+        print(f"{RED}Ptrace Request: {evt['request']} -> Target PID: {evt.get('target_pid')}{RESET}")
+    # Extension: display openat path in alert
     if evt.get('event_type') == 'openat' and 'target_path' in evt:
-        print(f"{RED}访问路径: {evt['target_path']}{RESET}")
+        print(f"{RED}Access Path: {evt['target_path']}{RESET}")
 
     print(f"{color}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{RESET}\n")
 
@@ -157,6 +157,6 @@ def log_alert(alert, log_file="detection.log"):
     with open(log_file, 'a') as f:
         f.write(f"[{alert['timestamp']}] {alert['severity']} | "
                 f"{alert['rule_name']} | "
-                f"容器={evt.get('container_id','?')} "
+                f"Container={evt.get('container_id','?')} "
                 f"PID={evt.get('pid','?')} "
                 f"Comm={evt.get('comm','?')}\n")

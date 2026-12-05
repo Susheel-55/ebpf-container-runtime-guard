@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""parity_check.py — BCC vs CO-RE 双后端字段对照 (v0.4.1 M6)
+"""parity_check.py — BCC vs CO-RE dual-backend field parity check (v0.4.1 M6)
 
-同一触发动作同时喂给 BCC 版与 CO-RE 版探针 (同 pid 同事件),
-逐字段对比事件数据 — E2E 兜不住 dport/daddr 错位这类字段级 bug。
+Feeds the exact same trigger actions simultaneously to both BCC and CO-RE probes
+(same pid, same events) and compares event fields one by one — E2E tests cannot
+catch field-level bugs like misaligned dport/daddr.
 
-用法: sudo python3 tests/parity/parity_check.py
+Usage: sudo python3 tests/parity/parity_check.py
 """
 import ctypes
 import json
@@ -24,14 +25,14 @@ BCC_C_FILE = str(ROOT / "tests" / "parity" / ".bcc_v040.c")
 
 TYPE_NAMES = {1: "mount", 2: "ptrace", 3: "openat", 4: "execve", 5: "connect"}
 
-# 参与对比的字段 (排除 pid/uid/cgroup_id — 触发进程相同则 pid 相同, 但为稳妥仍对比)
+# Fields to compare (pid/uid/cgroup_id included — same trigger process gives same pid, kept for safety)
 COMPARE_FIELDS = ["event_type", "pid", "uid", "comm", "container_id",
                   "target_path", "fstype", "target_pid", "request_raw",
                   "daddr", "dport"]
 
 
 def parse_bcc_event(data):
-    """BCC 事件解析 (直接按 struct 布局 memcpy)"""
+    """Parse BCC event (direct memcpy by struct layout)"""
     ev = CoreEvent()
     ctypes.memmove(ctypes.byref(ev), data, ctypes.sizeof(CoreEvent))
     return ev
@@ -49,11 +50,11 @@ def event_to_dict(ev, strip=True):
 
 def main():
     if not Path(BCC_C_FILE).exists():
-        print(f"❌ 缺少 BCC 版源码 {BCC_C_FILE} — "
-              f"先执行: git show 8d64a5b:src/ebpf/escape-detect.bpf.c > {BCC_C_FILE}")
+        print(f"❌ Missing BCC source {BCC_C_FILE} — "
+              f"run first: git show 8d64a5b:src/ebpf/escape-detect.bpf.c > {BCC_C_FILE}")
         sys.exit(1)
 
-    from bcc import BPF  # 延迟导入 (parity 只在 BCC 存在时跑)
+    from bcc import BPF  # Lazy import (parity only runs when BCC is present)
 
     bcc = BPF(src_file=BCC_C_FILE)
     core = None
@@ -79,7 +80,7 @@ def main():
 
     time.sleep(0.5)
 
-    # ---- 统一触发动作 ----
+    # ---- Unified trigger actions ----
     mnt = "/mnt/parity_mnt"
     os.makedirs(mnt, exist_ok=True)
     subprocess.run(["mount", "-t", "tmpfs", "tmpfs", mnt], capture_output=True)
@@ -91,11 +92,11 @@ def main():
                     "s.connect(('127.0.0.1', 9))"], capture_output=True)  # connect
     subprocess.run(["python3", "-c",
                     "import os; os.ptrace(0, 0, 0, 0)"],
-                   capture_output=True)          # ptrace (可能失败, 事件仍产生)
+                   capture_output=True)          # ptrace (may fail, event still generated)
     time.sleep(0.3)
     subprocess.run(["umount", mnt], capture_output=True)
 
-    bcc.ring_buffer_poll()  # BCC 的 poll 在 BPF 对象上
+    bcc.ring_buffer_poll()  # BCC poll lives on the BPF object
     rb.poll(500)
     time.sleep(0.3)
 
@@ -105,7 +106,7 @@ def main():
                   for d in core_events]
     core_dicts = [d for d in core_dicts if d]
 
-    # ---- 按 (pid, event_type) 配对 ----
+    # ---- Pair by (pid, event_type) ----
     def index(ds):
         idx = {}
         for d in ds:
@@ -115,7 +116,7 @@ def main():
     bi, ci = index(bcc_dicts), index(core_dicts)
     pairs = set(bi) & set(ci)
     if not pairs:
-        print(f"❌ 无配对事件 (BCC {len(bcc_dicts)}, CO-RE {len(core_dicts)})")
+        print(f"❌ No paired events (BCC {len(bcc_dicts)}, CO-RE {len(core_dicts)})")
         sys.exit(1)
 
     mismatches = []
@@ -129,16 +130,16 @@ def main():
             if diffs:
                 mismatches.append((key, TYPE_NAMES.get(key[1]), diffs))
 
-    print(f"配对 {len(pairs)} 组, 对比 {checked} 条事件 (BCC {len(bcc_dicts)} "
+    print(f"Paired {len(pairs)} groups, compared {checked} events (BCC {len(bcc_dicts)} "
           f"/ CO-RE {len(core_dicts)})")
     for key, tname, diffs in mismatches[:10]:
         print(f"  ❌ [{tname}] pid={key[0]}: {diffs}")
 
     core_obj.close()
     if mismatches:
-        print(f"❌ 字段不一致 {len(mismatches)} 处")
+        print(f"❌ {len(mismatches)} field mismatches")
         sys.exit(1)
-    print("✅ 双后端字段一致 (parity OK)")
+    print("✅ Dual-backend fields match (parity OK)")
     sys.exit(0)
 
 

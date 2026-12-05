@@ -1,29 +1,30 @@
-// xdp-block.bpf.c — 网络流量阻断 XDP 程序 (v0.4.1, libbpf CO-RE)
+// xdp-block.bpf.c — Network traffic blocking XDP program (v0.4.1, libbpf CO-RE)
 //
-// 在网卡入口检查每个数据包，命中阻断表 (ip / ip:port) 则 XDP_DROP，
-// 数据包在驱动层被丢弃（微秒级），业务流量不受影响。
+// Inspects each packet at NIC ingress; if it matches the blocklist (ip / ip:port),
+// returns XDP_DROP to drop the packet at the driver layer (microsecond latency),
+// leaving legitimate business traffic unaffected.
 //
-// 迁移自 BCC (v0.3.9): BPF_HASH → SEC(".maps"), map lookup 用
-// bpf_map_lookup_elem。vmlinux.h 不含 #define 宏, 手动定义所需常量。
-// 编译: make build
+// Migrated from BCC (v0.3.9): BPF_HASH -> SEC(".maps"), map lookup via
+// bpf_map_lookup_elem. vmlinux.h has no #define macros, so required constants are defined manually.
+// Build: make build
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 
-// vmlinux.h 无宏 (BTF 只有类型), 手动定义
+// vmlinux.h has no macros (BTF only has types); define manually
 #define ETH_P_IP 0x0800
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 
-// 阻断表: 整 IP 阻断（所有端口）
+// Blocklist: whole-IP blocking (all ports)
 struct key_ip {
-    u32 ip;    // 网络字节序（与 iphdr->daddr 一致）
+    u32 ip;    // Network byte order (matches iphdr->daddr)
 };
 
-// 阻断表: IP:端口 阻断
+// Blocklist: IP:port blocking
 struct key_ip_port {
     u32 ip;
-    u16 port;  // 网络字节序（与 tcp->dest 一致）
+    u16 port;  // Network byte order (matches tcp->dest)
     u16 __pad;
 };
 
@@ -47,28 +48,28 @@ int xdp_block(struct xdp_md *ctx)
     void *data     = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
 
-    // 1. 以太网头
+    // 1. Ethernet header
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end)
         return XDP_PASS;
 
-    // 2. 只处理 IPv4
+    // 2. IPv4 only
     if (eth->h_proto != ETH_P_IP)
         return XDP_PASS;
 
-    // 3. IP 头
+    // 3. IP header
     struct iphdr *ip = (void *)(eth + 1);
     if ((void *)(ip + 1) > data_end)
         return XDP_PASS;
 
-    // 4a. 整 IP 阻断（所有端口）
+    // 4a. Whole-IP blocking (all ports)
     struct key_ip kip = {};
     kip.ip = ip->daddr;
     u32 *blocked = bpf_map_lookup_elem(&block_ip_map, &kip);
     if (blocked && *blocked == 1)
         return XDP_DROP;
 
-    // 4b. 只处理 TCP/UDP
+    // 4b. TCP/UDP only
     u16 dport = 0;
     if (ip->protocol == IPPROTO_TCP) {
         struct tcphdr *tcp = (void *)(ip + 1);
@@ -84,7 +85,7 @@ int xdp_block(struct xdp_md *ctx)
         return XDP_PASS;
     }
 
-    // 5. 查 ip:port 阻断表
+    // 5. Lookup ip:port blocklist
     struct key_ip_port kp = {};
     kp.ip = ip->daddr;
     kp.port = dport;

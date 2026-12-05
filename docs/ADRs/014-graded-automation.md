@@ -1,37 +1,37 @@
-# ADR-014: 分级自动化响应——可逆动作自动，不可逆动作人工
+# ADR-014: Graded Automated Response — Automatic for Reversible Actions, Manual for Irreversible Ones
 
-## 状态
+## Status
 Accepted (v0.2.5)
 
-## 背景
-AI 建议的 `kill_container` 会中断业务；攻击者用同样镜像重启后攻击依旧触发（攻击循环）；自动执行危险动作有误杀风险。
+## Context
+AI-suggested `kill_container` interrupts business services; an attacker restarting with the same image will trigger the attack again (attack loop); automatically executing destructive actions carries a false-positive risk.
 
-## 验证过程
-两个尖锐问题触发设计重构：
-1. "AI 研判建议 kill container，业务服务不就中断了吗？"
-2. "攻击者用同样的代码重启容器，攻击行为不是依旧能够触发吗？"
+## Verification
+Two sharp questions triggered the design refactor:
+1. "If AI analysis recommends killing the container, wouldn't the business service be disrupted?"
+2. "If an attacker restarts the container with the same code, wouldn't the attack behavior still trigger?"
 
-排查发现**当前 AI 建议实际未生效**——`ai_result.suggested_action` 只打印，`handle_alert` 按 severity 查 responses.yaml 执行，AI 是摆设。
+Investigation revealed that **the AI recommendation was not actually taking effect**—`ai_result.suggested_action` was only printed, while `handle_alert` looked up `responses.yaml` by severity, making the AI purely decorative.
 
-## 备选方案
-- **方案 A**：全自动响应（含 kill）——误杀风险，业务中断不可逆
-- **方案 B**：全人工审核——时间缺口，攻击者在审核窗口内可继续活动
-- **方案 C**：分级自动化（最终选择）——按动作可逆性分层
+## Alternatives
+- **Option A**: Fully automated response (including kill) — false-positive risk, irreversible service disruption
+- **Option B**: Fully manual review — time gap during which the attacker can continue operating
+- **Option C**: Graded automation (final choice) — tiered by action reversibility
 
-## 决策
-采用分级自动化：
-- **可逆动作自动执行**（毫秒级）：网络阻断（DROP 恶意 IP，可解除）、容器暂停（可恢复）、断网隔离——误报代价小
-- **不可逆动作人工判决**（分钟级，面板队列）：kill_container、镜像拉黑——即使 AI 置信度 95% 也进队列
-- 时间缺口由"自动执行可逆动作"填上：攻击者在判决窗口内动不了，误报可随时恢复
-- AI 角色转变：不决定"杀不杀"，而是"高置信度处置建议 + 自动执行可逆部分"
+## Decision
+Adopted graded automation:
+- **Reversible actions executed automatically** (millisecond-level): network blocking (DROP malicious IP, unblockable), container pause (resumable), network isolation — low cost of false positives
+- **Irreversible actions require manual verdict** (minute-level, panel queue): `kill_container`, image blocklist — even at 95% AI confidence, these enter the queue
+- The time gap is bridged by "automatically executing reversible actions": the attacker cannot move during the verdict window, while false positives can be reverted at any time
+- Shift in AI's role: it does not decide "to kill or not to kill," but rather provides "high-confidence remediation advice + automatic execution of the reversible portion"
 
-## 后果
-- ✅ 止损与业务平衡：CIA 三角视角——攻击者已控制容器时，保留业务 = 保留据点
-- ✅ 攻击循环被阻断：同镜像重复攻击逐级升级（pause → kill → 镜像拉黑）
-- ❌ 队列延迟：不可逆动作需等待人工，极端场景（横移中的攻击者）响应以分钟计
-- 📝 人机协同的边界：机器快但不可担责，人类慢但能担责——按可逆性划分责任
+## Consequences
+- ✅ Balance between containment and availability: from a CIA triad perspective, once an attacker controls a container, keeping it running = keeping their foothold
+- ✅ Attack loop broken: repeated attacks from the same image escalate progressively (pause → kill → image blocklist)
+- ❌ Queue latency: irreversible actions wait for humans; in extreme scenarios (an attacker moving laterally), response is measured in minutes
+- 📝 Boundary of human-machine collaboration: machines are fast but cannot bear accountability; humans are slow but can—divide responsibility by reversibility
 
-## 关联
-- [ADR-024](024-xdp-ingress-limit.md)：可逆动作之一的网络阻断实现
-- ADR-015（网络流量阻断，预留）：阻断动作的检测侧依赖
-- ADR-016（事件状态机，预留）：待判决状态的数据模型
+## Related
+- [ADR-024](024-xdp-ingress-limit.md): Network blocking implementation as one of the reversible actions
+- ADR-015 (Network traffic blocking, reserved): Detection-side dependencies of blocking actions
+- ADR-016 (Event state machine, reserved): Data model for the pending-verdict state

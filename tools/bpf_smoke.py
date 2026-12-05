@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""bpf_smoke.py — CO-RE 加载层独立冒烟 (v0.4.1 M2)
+"""bpf_smoke.py — Standalone CO-RE loader smoke test (v0.4.1 M2)
 
-不碰主管线: 加载 .bpf.o → attach 5 个 tracepoint → 触发事件 →
-ringbuf poll → 解析 struct event → 打印原始字段。
-验证: libbpf.py ctypes 封装 ABI + args[N] 下标映射 + ringbuf reserve/submit。
+Without touching the main pipeline: load .bpf.o -> attach tracepoints -> trigger events ->
+ringbuf poll -> parse struct event -> print raw fields.
+Verifies: libbpf.py ctypes wrapper ABI + args[N] index mapping + ringbuf reserve/submit.
 
-用法: sudo python3 tools/bpf_smoke.py
+Usage: sudo python3 tools/bpf_smoke.py
 """
 import ctypes
 import os
@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from core.libbpf import BpfObject, RingBuffer, LibbpfError  # noqa: E402
 
 
-# 与 src/ebpf/escape-detect.bpf.c 的 struct event 逐字节一致
+# Byte-for-byte identical to struct event in src/ebpf/escape-detect.bpf.c
 class Event(ctypes.Structure):
     _fields_ = [
         ("event_type", ctypes.c_uint32),
@@ -46,10 +46,10 @@ TYPE_NAMES = {1: "mount", 2: "ptrace", 3: "openat", 4: "execve", 5: "connect",
 def main():
     obj_path = ROOT / ".build" / "escape-detect.bpf.o"
     if not obj_path.exists():
-        print("❌ 缺少 .build/escape-detect.bpf.o — 先 make build")
+        print("❌ Missing .build/escape-detect.bpf.o — run make build first")
         sys.exit(1)
 
-    print(f"加载 {obj_path}")
+    print(f"Loading {obj_path}")
     obj = BpfObject(str(obj_path))
 
     traces = [
@@ -70,31 +70,31 @@ def main():
     seen = []
     rb = RingBuffer(events_map.fd, lambda data: seen.append(data))
 
-    # ---- 触发事件 ----
+    # ---- Trigger events ----
     time.sleep(0.5)
-    # openat: 读 /etc/passwd (命中敏感路径过滤)
+    # openat: read /etc/passwd (hits sensitive path filter)
     subprocess.run(["python3", "-c", "open('/etc/passwd').read(10)"],
                    capture_output=True)
-    # openat: cgroup release_agent 写入 (v0.4.2 basename+flags 检测)
-    from pathlib import Path as _Path\n    cg = str(_Path(__file__).resolve().parent.parent / "bpf_testdir")  # 项目同级沙箱
+    # openat: cgroup release_agent write (v0.4.2 basename+flags detection)
+    from pathlib import Path as _Path\n    cg = str(_Path(__file__).resolve().parent.parent / "bpf_testdir")  # project-level sandbox
     os.makedirs(cg, exist_ok=True)
     subprocess.run(["sh", "-c", f"cd {cg} && echo x > release_agent"],
                    capture_output=True)
-    # execve: 执行 /bin/ls
+    # execve: execute /bin/ls
     subprocess.run(["/bin/ls", "/tmp"], capture_output=True)
-    # mount: 挂载 tmpfs
+    # mount: mount tmpfs
     mnt = "/mnt/smoke_mnt"
     os.makedirs(mnt, exist_ok=True)
     subprocess.run(["mount", "-t", "tmpfs", "tmpfs", mnt], capture_output=True)
     time.sleep(0.3)
     subprocess.run(["umount", mnt], capture_output=True)
-    # connect: 连本机端口
+    # connect: connect to local port
     subprocess.run(["python3", "-c",
                     "import socket; s=socket.socket(); "
                     "s.settimeout(0.2); "
                     "s.connect(('127.0.0.1', 1))"],
                    capture_output=True)
-    # capset: 设置 CAP_SYS_ADMIN (v0.4.2; 触发即上报, 成败无关)
+    # capset: set CAP_SYS_ADMIN (v0.4.2; reported on trigger regardless of success/failure)
     subprocess.run(["python3", "-c",
                     "import ctypes, os; "
                     "libc=ctypes.CDLL(None); "
@@ -104,14 +104,14 @@ def main():
                     "libc.syscall(SYS_capset, hdr, data)"],
                    capture_output=True)
 
-    # ---- poll 消费 ----
+    # ---- poll & consume ----
     n = rb.poll(500)
-    print(f"\nring_buffer__poll 返回 {n} 批事件, 共收到 {len(seen)} 条")
+    print(f"\nring_buffer__poll returned {n} batches, received {len(seen)} events total")
 
     got = set()
     for data in seen:
         if len(data) < ctypes.sizeof(Event):
-            print("  ⚠️ 短事件:", len(data))
+            print("  ⚠️ short event:", len(data))
             continue
         ev = Event()
         ctypes.memmove(ctypes.byref(ev), data, ctypes.sizeof(Event))
@@ -125,8 +125,8 @@ def main():
               f"dport={ev.dport}")
 
     ok = got == {1, 3, 4, 5, 6}  # mount/openat/execve/connect/capset
-    print("\n✅ 冒烟通过 (mount+openat+execve+connect+capset 事件齐全)" if ok
-          else f"\n❌ 冒烟失败: 收到类型 {sorted(got)}, 缺 {sorted({1,3,4,5,6}-got)}")
+    print("\n✅ Smoke test passed (mount+openat+execve+connect+capset events all present)" if ok
+          else f"\n❌ Smoke test failed: received types {sorted(got)}, missing {sorted({1,3,4,5,6}-got)}")
     obj.close()
     sys.exit(0 if ok else 1)
 

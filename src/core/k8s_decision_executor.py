@@ -2,11 +2,11 @@
 """
 K8s decision executor — human-in-the-loop on K8s (v0.5.2, v0.6.0).
 
-同 DecisionExecutor 的 decisions.log 协议, 执行换成 K8s 动作:
-  confirmed → delete pod (Deployment/RS 先 scale 0, 防控制器重建)
-  dismissed → 恢复 (cgroup.freeze=0 + IsolationBackend.unisolate + 清 annotation)
+Same decisions.log protocol as DecisionExecutor, executing K8s actions instead:
+  confirmed -> delete pod (scale Deployment/RS to 0 first to prevent controller recreation)
+  dismissed -> restore (cgroup.freeze=0 + IsolationBackend.unisolate + clear annotations)
 
-container_id 语义: 'ns/pod' (ADR-040 格式)。
+container_id semantics: 'ns/pod' (ADR-040 format).
 """
 import json
 import os
@@ -32,7 +32,7 @@ class K8sDecisionExecutor:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
-        # v0.6.0: 网络隔离后端 (CNI 探测 + 自动选择)
+        # v0.6.0: network isolation backend (CNI detection + auto-selection)
         from core.netpol_detect import detect_cni, get_isolation_backend
         cni_mode = detect_cni()
         self._isolation_backend = get_isolation_backend(cni_mode)
@@ -96,7 +96,7 @@ class K8sDecisionExecutor:
                 self._mark_executed(entry, result)
 
     def _mark_executed(self, entry, result):
-        """回写 executed 字段到 decisions.log"""
+        """Write back executed field to decisions.log"""
         try:
             with open(self.decisions_path, 'a') as f:
                 f.write(json.dumps({**entry, 'executed': bool(result)},
@@ -137,8 +137,8 @@ class K8sDecisionExecutor:
             return None, None
 
     def _pod_cgroup_path(self, ns, pod):
-        """pod → 宿主 cgroup scope 路径 (从 pod 主容器 PID 反查)"""
-        # 简化: 遍历 /proc 找属于该 pod 的 cgroup (按 pod uid)
+        """pod -> host cgroup scope path (reverse-lookup from pod main container PID)"""
+        # Simplified: scan /proc to find cgroup belonging to this pod (by pod uid)
         try:
             p = self._client.read_namespaced_pod(pod, ns)
             pod_uid = p.metadata.uid.replace('-', '_')
@@ -185,11 +185,11 @@ class K8sDecisionExecutor:
     def _execute(self, container_id, decision):
         ns, pod = self._parse_ns_pod(container_id)
         if not ns or not pod:
-            print(f"  [K8sExecutor] 无法解析 {container_id}")
+            print(f"  [K8sExecutor] Unable to parse {container_id}")
             return False
 
         if decision == 'confirmed':
-            # 人工确认 → delete pod (不可逆, 人工授权)
+            # Human confirmed -> delete pod (irreversible, human-authorized)
             kind, name = self._owner_controller(ns, pod)
             if kind in ('Deployment', 'StatefulSet'):
                 try:
@@ -199,28 +199,28 @@ class K8sDecisionExecutor:
                     else:
                         self._apps.patch_namespaced_stateful_set(name, ns,
                                                                  body)
-                    print(f"  ⏸️  控制器 {kind} {name} scale 0")
+                    print(f"  ⏸️  Controller {kind} {name} scaled to 0")
                 except Exception as e:
-                    print(f"  [!] scale 失败: {e}", file=sys.stderr)
+                    print(f"  [!] scale failed: {e}", file=sys.stderr)
             try:
                 self._client.delete_namespaced_pod(pod, ns)
-                print(f"  🔥 [K8sExecutor] 人工确认处置: Pod {container_id} "
-                      f"已删除")
+                print(f"  🔥 [K8sExecutor] Human-confirmed action: Pod {container_id} "
+                      f"deleted")
                 return True
             except Exception as e:
-                print(f"  [K8sExecutor] 删除失败: {e}", file=sys.stderr)
+                print(f"  [K8sExecutor] delete failed: {e}", file=sys.stderr)
                 return False
 
         elif decision == 'dismissed':
-            # 人工驳回 → 恢复 (解冻 + 解除隔离 + 清 annotation)
+            # Human dismissed -> restore (unfreeze + unisolate + clear annotations)
             ok = True
             backend = self._isolation_backend
             cg = self._pod_cgroup_path(ns, pod)
             if self._set_freeze(cg, False):
-                print(f"  ✅ [K8sExecutor] {container_id} 已解冻")
+                print(f"  ✅ [K8sExecutor] {container_id} unfrozen")
             pod_ip = self._pod_ip(ns, pod)
             backend.unisolate(ns, pod, pod_ip)
-            print(f"  ✅ [K8sExecutor] {container_id} 已解除隔离"
+            print(f"  ✅ [K8sExecutor] {container_id} isolation released"
                   f" ({type(backend).__name__})")
             self._clear_annotation(ns, pod, 'guard/frozen')
             self._clear_annotation(ns, pod, 'guard/isolated')

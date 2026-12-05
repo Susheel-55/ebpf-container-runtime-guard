@@ -28,11 +28,11 @@ def get_session_user(request: Request) -> str:
     """Resolve current user from cookie; raise 401 if invalid."""
     sid = request.cookies.get("guard_session")
     if not sid:
-        raise HTTPException(status_code=401, detail="未登录")
+        raise HTTPException(status_code=401, detail="Not logged in")
     sess = _sessions.get(sid)
     if not sess or sess['expires'] < time.time():
         _sessions.pop(sid, None)
-        raise HTTPException(status_code=401, detail="会话已过期")
+        raise HTTPException(status_code=401, detail="Session expired")
     return sess['username']
 
 
@@ -44,7 +44,7 @@ def require_role(min_role: str):
         role = common.AUTH.get_role(username)
         if ROLE_RANK.get(role, 0) < ROLE_RANK[min_role]:
             raise HTTPException(status_code=403,
-                                detail=f"需要 {min_role} 及以上权限")
+                                detail=f"Requires {min_role} role or higher")
         return {'username': username, 'role': role}
 
     return _dep

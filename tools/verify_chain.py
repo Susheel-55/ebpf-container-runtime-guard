@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""verify_chain.py — 校验行为日志哈希链完整性。
+"""verify_chain.py — Verify behavior log hash chain integrity.
 
-用法:
-    python3 tools/verify_chain.py                       # 默认校验 logs/
+Usage:
+    python3 tools/verify_chain.py                       # Verify logs/ by default
     python3 tools/verify_chain.py logs/
     python3 tools/verify_chain.py logs/ --key /etc/ebpf-guard/chain.key
     python3 tools/verify_chain.py logs/ --quiet
 
-校验内容（逐行）:
-    1. 该行可解析为 JSON
-    2. prev 等于上一条记录的 hash
-    3. seq 等于上一条记录 + 1
-    4. hash 等于 sha256(prev + body)（hmac 模式下为 HMAC-SHA256）
+Checks (line by line):
+    1. The line is valid JSON
+    2. prev equals the previous record's hash
+    3. seq equals the previous record's seq + 1
+    4. hash equals sha256(prev + body) (or HMAC-SHA256 in hmac mode)
 
-退出码: 0 = 通过, 1 = 发现完整性问题或格式错误。
+Exit code: 0 = passed, 1 = integrity issue or format error found.
 """
 
 import argparse
@@ -30,7 +30,7 @@ GENESIS = '0' * 64
 
 
 def discover(log_dir):
-    """返回按链顺序排列的文件列表：轮转文件按 (日期, 序号) 升序，活跃文件在最后。"""
+    """Return file list in chain order: rotated files sorted ascending by (date, seq), live file last."""
     rotated = []
     for path in glob.glob(os.path.join(log_dir, LOG_NAME + ".*")):
         name = os.path.basename(path)
@@ -46,7 +46,7 @@ def discover(log_dir):
 
 
 def body_of(record):
-    """去掉 hash 字段后按文件中的键顺序重新序列化（与写入端完全一致）。"""
+    """Remove the hash field and re-serialize preserving key order (exact match with writer)."""
     record.pop('hash')
     return json.dumps(record, ensure_ascii=False, separators=(',', ':'))
 
@@ -62,11 +62,11 @@ def verify(files, key=None, quiet=False):
     expect_seq = None
     expect_hash = None
     total = 0
-    reseed = True          # 期望值未知（链起点 / v1 文件之后），由下一条记录自举
-    failures = []          # (文件, 行号, 类型, 说明)
+    reseed = True          # Expected values unknown (chain start / after v1 file), bootstrapped from next record
+    failures = []          # (file, lineno, kind, description)
     legacy = []
-    frozen = False         # 首次失败后折叠后续细节
-    fail_pos = None        # 失败记录的全局序号（0 基），用于统计后续条数
+    frozen = False         # Collapse subsequent details after first failure
+    fail_pos = None        # Global 0-based index of failed record, used to count trailing records
 
     for path in files:
         name = os.path.basename(path)
@@ -80,12 +80,12 @@ def verify(files, key=None, quiet=False):
                 try:
                     rec = json.loads(line)
                 except ValueError:
-                    failures.append((name, lineno, 'PARSE_ERROR', '该行不是合法 JSON'))
+                    failures.append((name, lineno, 'PARSE_ERROR', 'Line is not valid JSON'))
                     frozen = True
                     continue
 
                 if 'seq' not in rec or 'hash' not in rec:
-                    # v1 文件无链信息：记录并跳过，后续文件重新自举（链在此处断开）
+                    # v1 file has no chain info: record and skip; reseed on next file (chain breaks here)
                     legacy.append(name)
                     reseed = True
                     break
@@ -98,8 +98,8 @@ def verify(files, key=None, quiet=False):
                     expect_seq = rec['seq']
                     expect_hash = rec['prev']
                     if rec['prev'] != GENESIS and total == 1 and not quiet:
-                        print(f"[NOTE] 链起点非创世值（prev={rec['prev'][:16]}…），"
-                              f"可能是保留期清理后的续链")
+                        print(f"[NOTE] Chain start is not genesis (prev={rec['prev'][:16]}...), "
+                              f"possibly a continuation after retention cleanup")
                     reseed = False
 
                 if frozen:
@@ -112,17 +112,17 @@ def verify(files, key=None, quiet=False):
 
                 if seq != expect_seq:
                     failures.append((name, lineno, 'SEQ_GAP',
-                                     f'期望 seq={expect_seq}，实际 {seq}（有记录缺失）'))
+                                     f'expected seq={expect_seq}, got {seq} (missing record)'))
                     fail_pos = pos
                     frozen = True
                 elif prev != expect_hash:
                     failures.append((name, lineno, 'CHAIN_BROKEN',
-                                     f'prev 与上一条 hash 不一致（上一条被修改或删除）'))
+                                     f'prev does not match previous hash (previous record modified or deleted)'))
                     fail_pos = pos
                     frozen = True
                 elif calc != claimed:
                     failures.append((name, lineno, 'HASH_MISMATCH',
-                                     f'内容被修改（期望 {claimed[:16]}…，实际 {calc[:16]}…）'))
+                                     f'content modified (expected {claimed[:16]}..., got {calc[:16]}...)'))
                     fail_pos = pos
                     frozen = True
                 else:
@@ -130,48 +130,48 @@ def verify(files, key=None, quiet=False):
                     expect_hash = claimed
 
         if count and len(failures) == bad_before and not quiet:
-            print(f"[OK]   {name:<40s} {count:>8,d} 条")
+            print(f"[OK]   {name:<40s} {count:>8,d} records")
 
-    # ---------------- 报告 ----------------
+    # ---------------- Report ----------------
     if failures:
         name, lineno, kind, desc = failures[0]
         print()
-        print(f"[FAIL] {name}  第 {lineno} 行")
-        print(f"       类型：{kind}")
-        print(f"       说明：{desc}")
+        print(f"[FAIL] {name}  line {lineno}")
+        print(f"       Type: {kind}")
+        print(f"       Detail: {desc}")
         if frozen and fail_pos is not None and total > fail_pos + 1:
-            print(f"       后续记录链全部失效（{total - fail_pos - 1:,d} 条，"
-                  f"自该行之后不再逐条比对）")
+            print(f"       All subsequent records invalidated ({total - fail_pos - 1:,d} records, "
+                  f"stopped per-record comparison after this line)")
         if len(failures) > 1:
-            print(f"       另有 {len(failures) - 1} 处异常已折叠")
+            print(f"       {len(failures) - 1} additional error(s) collapsed")
         print("-" * 52)
-        print(f"合计 {total:,d} 条，发现问题，验签未通过。")
+        print(f"Total {total:,d} records, issues found, verification failed.")
         return 1
 
     if legacy:
-        print(f"[SKIP] {len(legacy)} 个文件为 v1 格式（无哈希链），未参与校验："
+        print(f"[SKIP] {len(legacy)} file(s) in v1 format (no hash chain), skipped: "
               f"{', '.join(sorted(set(legacy)))}")
         if not total:
             print("-" * 52)
-            print("未发现可校验的 v2 记录。")
+            print("No verifiable v2 records found.")
             return 0
 
     if not quiet:
         print("-" * 52)
-    print(f"合计 {total:,d} 条，链完整，验签通过。")
+    print(f"Total {total:,d} records, chain intact, verification passed.")
     return 0
 
 
 def main():
-    ap = argparse.ArgumentParser(description="校验行为日志哈希链完整性")
+    ap = argparse.ArgumentParser(description="Verify behavior log hash chain integrity")
     ap.add_argument("log_dir", nargs="?", default="logs",
-                    help="日志目录（默认 logs/）")
-    ap.add_argument("--key", help="hmac 模式密钥文件路径")
-    ap.add_argument("--quiet", action="store_true", help="只输出结论")
+                    help="Log directory (default: logs/)")
+    ap.add_argument("--key", help="Key file path for hmac mode")
+    ap.add_argument("--quiet", action="store_true", help="Output only the final verdict")
     args = ap.parse_args()
 
     if not os.path.isdir(args.log_dir):
-        print(f"[FAIL] 目录不存在: {args.log_dir}", file=sys.stderr)
+        print(f"[FAIL] Directory does not exist: {args.log_dir}", file=sys.stderr)
         return 1
 
     key = None
@@ -181,7 +181,7 @@ def main():
 
     files = discover(args.log_dir)
     if not files:
-        print(f"[FAIL] {args.log_dir} 下没有找到 {LOG_NAME}", file=sys.stderr)
+        print(f"[FAIL] No {LOG_NAME} found under {args.log_dir}", file=sys.stderr)
         return 1
 
     return verify(files, key=key, quiet=args.quiet)

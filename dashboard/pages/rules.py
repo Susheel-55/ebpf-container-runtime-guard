@@ -1,6 +1,6 @@
-"""📜 规则管理 — 查看（所有角色）/ 添加（admin+运维，安全员需token）/ 审计 (v0.3.8)
+"""📜 Rule Management — View (all roles) / Add (admin+operator, analyst via token) / Audit (v0.3.8)
 
-v0.4.0: 条件表单改为多行（字段 + 操作符 + 值），event_type 为顶层键。
+v0.4.0: Multi-row condition form (field + operator + value), event_type as top-level key.
 """
 
 import sys
@@ -18,12 +18,12 @@ def run():
     username = st.session_state.get('username', '')
     role = st.session_state.get('role', '')
 
-    st.title("📜 规则管理")
-    st.caption("查看现有检测规则、手动添加规则 — 所有变更记录审计日志，"
-               "热加载 3 秒生效。"
-               "（安全员可查看规则以辅助研判；添加规则需 admin/运维 或临时 token）")
+    st.title("📜 Rule Management")
+    st.caption("View existing detection rules and add rules manually — all changes are audited "
+               "and hot-reload takes effect within 3 seconds. "
+               "(Analysts can view rules to assist triage; adding rules requires admin/operator or a temp token)")
 
-    # ---- 查看规则：所有角色 ----
+    # ---- View rules: all roles ----
     rules_df = load_rules()
     if not rules_df.empty:
         show_cols = [c for c in ['name', 'severity', 'description',
@@ -31,75 +31,75 @@ def run():
                      if c in rules_df.columns]
         st.dataframe(rules_df[show_cols], use_container_width=True,
                      hide_index=True)
-        with st.expander("🔍 规则条件详情 (YAML)"):
+        with st.expander("🔍 Rule Condition Details (YAML)"):
             for _, r in rules_df.iterrows():
                 st.markdown(f"**{r.get('name')}** "
                             f"`{r.get('event_type', '?')}`")
                 st.code(yaml.dump(r.get('condition', {}), allow_unicode=True),
                         language="yaml")
 
-    # ---- 添加规则：admin/operator 直接; analyst 需 token ----
+    # ---- Add rule: direct for admin/operator; token-gated for analyst ----
     can_add = role in ('admin', 'operator')
     if not can_add:
-        with st.expander("🔑 添加规则（需临时 token）"):
-            st.caption("向 admin/运维 索取 add_rule 临时 token")
+        with st.expander("🔑 Add Rule (requires temporary token)"):
+            st.caption("Request an add_rule temporary token from admin/operator")
             with st.form("analyst_rule_token"):
-                token = st.text_input("临时 token", type="password")
-                if st.form_submit_button("验证 token"):
+                token = st.text_input("Temporary Token", type="password")
+                if st.form_submit_button("Verify Token"):
                     if TOKENS.verify(token, 'add_rule', username):
                         st.session_state['rule_token_ok'] = True
-                        st.success("✅ token 有效")
+                        st.success("✅ Token valid")
                         st.rerun()
                     else:
-                        st.error("❌ token 无效或已过期")
+                        st.error("❌ Token invalid or expired")
         can_add = st.session_state.get('rule_token_ok', False)
 
-    # 手动添加规则表单
-    with st.expander("➕ 手动添加规则", expanded=can_add):
+    # Manual rule form
+    with st.expander("➕ Add Rule Manually", expanded=can_add):
         if not can_add:
-            st.caption("⛔ 无权限 — 需要 admin/运维 权限或临时 token")
+            st.caption("⛔ Permission denied — requires admin/operator or temporary token")
         with st.form("manual_rule_form"):
             c1, c2 = st.columns(2)
-            rule_name = c1.text_input("规则名 (英文+下划线)",
+            rule_name = c1.text_input("Rule Name (letters + underscores)",
                                       placeholder="manual_rule_1")
-            severity = c2.selectbox("严重度", ["CRITICAL", "HIGH",
-                                              "MEDIUM", "LOW"])
-            description = st.text_input("描述")
+            severity = c2.selectbox("Severity", ["CRITICAL", "HIGH",
+                                                 "MEDIUM", "LOW"])
+            description = st.text_input("Description")
             c3, c4 = st.columns(2)
-            event_type = c3.selectbox("事件类型", ["mount", "ptrace",
-                                                  "openat", "execve",
-                                                  "connect"])
-            attack_vector = c4.text_input("攻击向量 (可选)",
+            event_type = c3.selectbox("Event Type", ["mount", "ptrace",
+                                                     "openat", "execve",
+                                                     "connect"])
+            attack_vector = c4.text_input("Attack Vector (optional)",
                                           placeholder="my_vector")
-            st.caption("条件行: 字段 + 操作符 + 值。"
-                       "多行之间为 AND；值用逗号分隔 = OR 列表；"
-                       "操作符支持 neq/startswith/endswith/contains/glob")
+            st.caption("Condition rows: field + operator + value. "
+                       "Multiple rows are ANDed; comma-separated values = OR list; "
+                       "operators: neq/startswith/endswith/contains/glob")
             cond_rows = []
             for i in range(3):
                 fc1, fc2, fc3 = st.columns([2, 2, 3])
                 field = fc1.text_input(
-                    "字段", key=f"cond_f{i}",
-                    placeholder="如 fstype / comm / target_path")
-                op = fc2.selectbox("操作符", CONDITION_OPS, key=f"cond_o{i}")
+                    "Field", key=f"cond_f{i}",
+                    placeholder="e.g. fstype / comm / target_path")
+                op = fc2.selectbox("Operator", CONDITION_OPS, key=f"cond_o{i}")
                 value = fc3.text_input(
-                    "值", key=f"cond_v{i}",
-                    placeholder="如 proc / nsenter / /etc/shadow, /tmp/x")
+                    "Value", key=f"cond_v{i}",
+                    placeholder="e.g. proc / nsenter / /etc/shadow, /tmp/x")
                 cond_rows.append((field, op, value))
-            submitted = st.form_submit_button("✅ 添加规则")
+            submitted = st.form_submit_button("✅ Add Rule")
 
             if submitted:
                 if not can_add:
-                    st.error("⛔ 无权限添加规则")
+                    st.error("⛔ Permission denied to add rules")
                 elif not rule_name:
-                    st.error("规则名必填")
+                    st.error("Rule name is required")
                 else:
                     nodes = parse_condition_rows(cond_rows)
                     if not nodes:
-                        st.error("至少填写一行条件（字段 + 值）")
+                        st.error("Fill in at least one condition row (field + value)")
                     else:
                         rule = {
                             'name': rule_name,
-                            'description': description or f"手动添加: {rule_name}",
+                            'description': description or f"Manual rule: {rule_name}",
                             'severity': severity,
                             'event_type': event_type,
                             'condition': (nodes[0] if len(nodes) == 1
@@ -110,13 +110,13 @@ def run():
                             rule['attack_vector'] = attack_vector
                         if append_rule_to_yaml(rule, source='manual'):
                             load_rules.clear()
-                            st.toast(f"✅ 规则 {rule_name} 已添加并生效")
+                            st.toast(f"✅ Rule {rule_name} added and active")
                             st.rerun()
 
-    # 规则变更审计历史
+    # Rule change audit history
     audit_df = load_rule_audit()
     if not audit_df.empty:
-        with st.expander(f"📋 规则变更审计 ({len(audit_df)} 条)"):
+        with st.expander(f"📋 Rule Change Audit ({len(audit_df)} entries)"):
             acols = [c for c in ['timestamp', 'action', 'rule_name',
                                  'source'] if c in audit_df.columns]
             st.dataframe(audit_df[acols].sort_values(

@@ -1,19 +1,19 @@
 #!/bin/bash
-# run_all_scenarios.sh — 一键运行全部逃逸场景测试
+# run_all_scenarios.sh — Run all escape scenario tests
 #
-# 用法: sudo bash run_all_scenarios.sh [场景名]
-#   不带参数: 运行全部 6 个场景
-#   带参数:   只运行指定场景（如 test_mount_escape）
+# Usage: sudo bash run_all_scenarios.sh [scenario_name]
+#   No args: run all scenarios
+#   With arg: run only the specified scenario (e.g. test_mount_escape)
 #
-# 场景列表:
-#   test_mount_escape.sh      procfs 挂载逃逸 (CRITICAL)
-#   test_socket_mount.sh      Docker socket 挂载 (CRITICAL)
-#   test_ptrace_escape.sh     ptrace 注入 (HIGH)
-#   test_sensitive_file.sh    敏感文件访问 (HIGH)
-#   test_reverse_shell.sh     反弹 shell / C2 (HIGH)
-#   test_nsenter.sh           nsenter 命名空间逃逸 (CRITICAL)
-#   test_cgroup_escape.sh     cgroup release_agent 写入 (HIGH, v0.4.2)
-#   test_capset.sh            capset 能力设置 (MEDIUM, v0.4.2)
+# Scenarios:
+#   test_mount_escape.sh      procfs mount escape (CRITICAL)
+#   test_socket_mount.sh      Docker socket mount (CRITICAL)
+#   test_ptrace_escape.sh     ptrace injection (HIGH)
+#   test_sensitive_file.sh    sensitive file access (HIGH)
+#   test_reverse_shell.sh     reverse shell / C2 (HIGH)
+#   test_nsenter.sh           nsenter namespace escape (CRITICAL)
+#   test_cgroup_escape.sh     cgroup release_agent write (HIGH, v0.4.2)
+#   test_capset.sh            capset capability abuse (MEDIUM, v0.4.2)
 
 set -e
 cd "$(dirname "$0")"
@@ -34,7 +34,7 @@ if [ $# -gt 0 ]; then
 fi
 
 echo "=============================================="
-echo "  eBPF Container Guard — 逃逸场景测试套件"
+echo "  eBPF Container Guard — Escape Scenario Test Suite"
 echo "=============================================="
 echo ""
 
@@ -44,7 +44,7 @@ TOTAL_FAIL=0
 for s in "${SCENARIOS[@]}"; do
     echo ""
     echo "##############################################"
-    echo "# 运行场景: $s"
+    echo "# Running scenario: $s"
     echo "##############################################"
     if sudo bash "$s"; then
         TOTAL_PASS=$((TOTAL_PASS + 1))
@@ -55,8 +55,8 @@ done
 
 echo ""
 echo "=============================================="
-echo "  场景套件汇总"
+echo "  Scenario Suite Summary"
 echo "=============================================="
-echo "  通过: $TOTAL_PASS  失败: $TOTAL_FAIL"
-[ $TOTAL_FAIL -eq 0 ] && echo "  🎉 全部场景通过" || echo "  ⚠️ 有场景失败"
+echo "  Passed: $TOTAL_PASS  Failed: $TOTAL_FAIL"
+[ $TOTAL_FAIL -eq 0 ] && echo "  🎉 All scenarios passed" || echo "  ⚠️ Some scenarios failed"
 exit $TOTAL_FAIL

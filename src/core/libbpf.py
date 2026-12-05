@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""libbpf ctypes 封装 (v0.4.1, CO-RE 迁移)
+"""libbpf ctypes wrapper (v0.4.1, CO-RE migration)
 
-自研加载层: 直接封装 libbpf.so.1 (本机 1.8.0) 的 19 个导出 API。
-覆盖: 对象加载 / tracepoint attach / map 操作 / ringbuf 消费 / XDP attach。
+Custom loader layer: directly wraps 19 exported APIs of libbpf.so.1 (local 1.8.0).
+Covers: object loading / tracepoint attach / map ops / ringbuf consumption / XDP attach.
 
-设计要点:
-- 全部函数设置 argtypes/restypes, 防 ABI 错 (ctypes 默认 64 位指针会截断)
-- map 操作走底层 fd 版 API (bpf_map_lookup_elem 等, libbpf.so 导出;
-  bpf_map__lookup_elem 等封装函数是 header 内 static inline, 无导出符号)
-- 版本化符号 (@@LIBBPF_0.x) ctypes 自动解析, 无需特殊处理
+Design notes:
+- Set argtypes/restypes on all functions to avoid ABI mismatches (ctypes defaults to 32-bit, truncating 64-bit pointers)
+- map ops use low-level fd APIs (bpf_map_lookup_elem etc., exported by libbpf.so;
+  bpf_map__lookup_elem etc. are static inline in headers with no exported symbols)
+- Versioned symbols (@@LIBBPF_0.x) are resolved automatically by ctypes without special handling
 """
 
 import ctypes
 
-# libbpf.so.1 = 1.8.0 (/usr/lib64); libbpf.so.0 = 0.5.0 (系统老版, 勿用)
+# libbpf.so.1 = 1.8.0 (/usr/lib64); libbpf.so.0 = 0.5.0 (legacy system version, do not use)
 _lib = ctypes.CDLL("libbpf.so.1", use_errno=True)
 
 # ================================================================
-# 对象加载
+# Object loading
 # ================================================================
 bpf_object__open_file = _lib.bpf_object__open_file
 bpf_object__open_file.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
@@ -56,7 +56,7 @@ bpf_link__destroy.argtypes = [ctypes.c_void_p]
 bpf_link__destroy.restype = ctypes.c_int
 
 # ================================================================
-# Map (fd 版)
+# Map (fd-based)
 # ================================================================
 bpf_map__fd = _lib.bpf_map__fd
 bpf_map__fd.argtypes = [ctypes.c_void_p]
@@ -117,14 +117,14 @@ bpf_xdp_detach.argtypes = [ctypes.c_int, ctypes.c_uint32, ctypes.c_void_p]
 bpf_xdp_detach.restype = ctypes.c_int
 
 # ================================================================
-# 高层封装
+# High-level wrappers
 # ================================================================
 class LibbpfError(Exception):
     pass
 
 
 class BpfObject:
-    """CO-RE 对象: 打开 → 加载 → attach/prog/map 访问。"""
+    """CO-RE object: open -> load -> attach/prog/map access."""
 
     def __init__(self, obj_path):
         self.obj = None
@@ -133,27 +133,27 @@ class BpfObject:
         self.obj = bpf_object__open_file(path, None)
         if not self.obj:
             raise LibbpfError(
-                f"bpf_object__open_file({obj_path}) 失败: "
+                f"bpf_object__open_file({obj_path}) failed: "
                 f"errno={ctypes.get_errno()}")
         if bpf_object__load(self.obj) != 0:
             errno = ctypes.get_errno()
             bpf_object__close(self.obj)
             self.obj = None
-            raise LibbpfError(f"bpf_object__load 失败: errno={errno}")
+            raise LibbpfError(f"bpf_object__load failed: errno={errno}")
 
     def program(self, name):
         prog = bpf_object__find_program_by_name(self.obj, name.encode())
         if not prog:
-            raise LibbpfError(f"找不到程序 {name}")
+            raise LibbpfError(f"Program {name} not found")
         return prog
 
     def attach_tracepoint(self, name, category, tp_name):
-        """attach 并持有 link; 返回 prog fd"""
+        """Attach and retain link; returns prog fd"""
         prog = self.program(name)
         link = bpf_program__attach_tracepoint(
             prog, category.encode(), tp_name.encode())
         if not link:
-            raise LibbpfError(f"attach {category}/{tp_name} 失败: "
+            raise LibbpfError(f"attach {category}/{tp_name} failed: "
                               f"errno={ctypes.get_errno()}")
         self.links.append(link)
         return bpf_program__fd(prog)
@@ -161,7 +161,7 @@ class BpfObject:
     def map(self, name):
         m = bpf_object__find_map_by_name(self.obj, name.encode())
         if not m:
-            raise LibbpfError(f"找不到 map {name}")
+            raise LibbpfError(f"Map {name} not found")
         return BpfMap(m)
 
     def close(self):
@@ -177,7 +177,7 @@ class BpfObject:
 
 
 class BpfMap:
-    """map 操作封装 (fd 版)。key/value 由调用方传 ctypes 对象, 用 byref() 传入。"""
+    """Map operations wrapper (fd-based). Caller passes ctypes objects for key/value via byref()."""
 
     def __init__(self, bpf_map):
         self.bpf_map = bpf_map
@@ -185,7 +185,7 @@ class BpfMap:
         self.max_entries = bpf_map__max_entries(bpf_map)
 
     def lookup(self, key, value):
-        """key/value 为 ctypes 对象; 命中返回 True (value 被填充)"""
+        """key/value are ctypes objects; returns True on hit (value is populated)"""
         return (bpf_map_lookup_elem(self.fd, ctypes.byref(key),
                                     ctypes.byref(value), 0) == 0)
 
@@ -219,12 +219,12 @@ class BpfMap:
 
 
 class RingBuffer:
-    """ringbuf 消费封装。回调注册表防 CFUNCTYPE 被 GC。"""
+    """ringbuf consumer wrapper. Callback registry prevents CFUNCTYPE from being GC'd."""
 
     _callbacks = []
 
     def __init__(self, map_fd, handler):
-        """handler(data: bytes) 在 sample 回调中调用 (BCC 兼容签名)"""
+        """handler(data: bytes) is invoked in sample callback (BCC-compatible signature)"""
         def _cb(ctx, data, size):
             buf = ctypes.string_at(data, size)
             handler(buf)
@@ -233,11 +233,11 @@ class RingBuffer:
         RingBuffer._callbacks.append(self._cb)
         self.rb = ring_buffer__new(map_fd, self._cb, None, None)
         if not self.rb:
-            raise LibbpfError(f"ring_buffer__new 失败: "
+            raise LibbpfError(f"ring_buffer__new failed: "
                               f"errno={ctypes.get_errno()}")
 
     def poll(self, timeout_ms=100):
-        """返回消费的事件数 (>=0); <0 为错误"""
+        """Returns number of events consumed (>=0); <0 on error"""
         return ring_buffer__poll(self.rb, timeout_ms)
 
     def close(self):

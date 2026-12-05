@@ -1,13 +1,13 @@
 #!/bin/bash
-# run.sh — eBPF Container Guard 统一启动入口 (v0.3.11)
+# run.sh — eBPF Container Guard unified startup entrypoint (v0.3.11)
 #
-# 用法:
-#   ./run.sh           启动 guard（后台）+ 面板（前台）
-#   ./run.sh --guard   仅启动 guard（后台）
-#   ./run.sh --ui      仅启动面板（前台）
-#   ./run.sh --stop    停止所有
+# Usage:
+#   ./run.sh           Start guard (background) + panel (foreground)
+#   ./run.sh --guard   Start guard only (background)
+#   ./run.sh --ui      Start panel only (foreground)
+#   ./run.sh --stop    Stop all services
 #
-# 更换前端时只需修改 UI_CMD 变量。
+# To switch the frontend, simply update the UI_CMD variable.
 
 set -e
 cd "$(dirname "$0")"
@@ -15,33 +15,33 @@ cd "$(dirname "$0")"
 PROJECT_ROOT="$(pwd)"
 GUARD_PID_FILE="/tmp/ebpf-guard.pid"
 
-# 前端启动命令（v0.5.6: FastAPI + Vue3 面板, 默认 8000 端口）
-# 必须 --workers 1: 内存 session + 一次性 token 多 worker 会丢失
-# ENABLE_DOCS=1 才开放 /docs (Swagger) — 安全产品默认零暴露面
+# Frontend startup command (v0.5.6: FastAPI + Vue3 panel, default port 8000)
+# Must use --workers 1: in-memory sessions + one-time tokens would be lost across multiple workers
+# Only expose /docs (Swagger) when ENABLE_DOCS=1 — zero exposed surface by default for a security product
 UI_CMD="python3 -m uvicorn server.app:app --host 0.0.0.0 --port 8000 --workers 1"
 
 start_guard() {
     if [ -f "$GUARD_PID_FILE" ] && kill -0 $(cat "$GUARD_PID_FILE") 2>/dev/null; then
-        echo "⚠️  Guard 已在运行 (PID $(cat "$GUARD_PID_FILE"))"
+        echo "⚠️  Guard is already running (PID $(cat "$GUARD_PID_FILE"))"
         return
     fi
-    echo "🔵 启动 Guard 检测引擎..."
+    echo "🔵 Starting Guard detection engine..."
     sudo PYTHONUNBUFFERED=1 python3 main.py &
     echo $! > "$GUARD_PID_FILE"
-    echo "✅  Guard 已启动 (PID $(cat "$GUARD_PID_FILE"))"
+    echo "✅  Guard started (PID $(cat "$GUARD_PID_FILE"))"
 }
 
 start_ui() {
-    echo "🟢 启动安全面板 (FastAPI + Vue3)..."
-    echo "   面板地址: http://localhost:8000"
-    echo "   首次启动请查看终端中的初始密码"
+    echo "🟢 Starting security panel (FastAPI + Vue3)..."
+    echo "   Panel URL: http://localhost:8000"
+    echo "   Check the terminal for the initial password on first startup"
     echo ""
     eval "$UI_CMD"
 }
 
 stop_all() {
-    echo "🛑 停止所有服务..."
-    # 1) 优先: 锁文件 PID (run.sh 启动的 guard) — 优雅退出 + 最多等 5s
+    echo "🛑 Stopping all services..."
+    # 1) Preferred: lockfile PID (guard started by run.sh) — graceful exit + wait up to 5s
     if [ -f "$GUARD_PID_FILE" ]; then
         local pid
         pid=$(cat "$GUARD_PID_FILE")
@@ -54,18 +54,18 @@ stop_all() {
         fi
         rm -f "$GUARD_PID_FILE"
     fi
-    # 2) 兜底 (v0.6.4 M4b): 仅当仍有 guard 实例存活时清理 —
-    #    收敛 pkill 误杀面 (systemd 实例 / 手动 sudo 实例等非 run.sh 启动者)
+    # 2) Fallback (v0.6.4 M4b): clean up only if guard instances are still alive —
+    #    narrows pkill blast radius (avoids killing systemd / manual sudo instances not started by run.sh)
     if pgrep -f "python3 main.py" > /dev/null 2>&1; then
-        echo "⚠️  检测到非锁文件的 guard 实例, 兜底清理..."
+        echo "⚠️  Detected guard instance without lockfile, running fallback cleanup..."
         sudo pkill -f "python3 main.py" 2>/dev/null || true
         sleep 1
     fi
-    # 3) UI 面板: 按端口精确定位 (仅杀占用者)
+    # 3) UI panel: target precisely by port (kill only the process holding it)
     local ui_pid
     ui_pid=$(lsof -ti:8000 2>/dev/null || true)
     [ -n "$ui_pid" ] && kill $ui_pid 2>/dev/null || true
-    echo "✅ 已停止"
+    echo "✅ Stopped"
 }
 
 case "${1:-all}" in

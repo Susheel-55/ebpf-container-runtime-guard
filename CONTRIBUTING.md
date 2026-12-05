@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing! This document provides guidelines for contributing to the project.
 
-[**中文版 / Chinese Version**](CONTRIBUTING_CN.md)
+[**Chinese Version**](CONTRIBUTING_CN.md)
 
 ## 🎯 How to Contribute
 
@@ -167,18 +167,3 @@ When adding features, update relevant documentation:
 - Use `.gitignore` for config files with secrets
 - Report security vulnerabilities privately via email
 
-## 🤝 Community
-
-- **Questions?** Open an issue with label `question`
-- **Discussions**: Use GitHub Discussions for general topics
-- **Code of Conduct**: Be respectful and inclusive
-
-## 📄 License
-
-By contributing, you agree that your contributions will be licensed under the
-Apache License, Version 2.0 (since v0.6.0; versions ≤ v0.5.x remain MIT). See
-[LICENSE](LICENSE) for details.
-
----
-
-Thank you for contributing to eBPF Container Guard! 🚀

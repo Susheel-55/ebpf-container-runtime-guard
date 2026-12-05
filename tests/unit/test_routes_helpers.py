@@ -1,8 +1,8 @@
-"""routes 辅助函数单测 —— 时间戳归一化与 JSON 安全序列化。
+"""Unit tests for routes helper functions -- timestamp normalization and JSON-safe serialization.
 
-v0.6.7 教训：pandas 行里的 NaN 直接进响应会让 json.dumps 抛
-"Out of range float values are not JSON compliant"，接口 500。
-alert_detail 与队列都踩过，这里钉住行为。
+Lesson from v0.6.7: NaN values in pandas rows passed directly into responses cause json.dumps
+to raise "Out of range float values are not JSON compliant", resulting in HTTP 500.
+Both alert_detail and queue endpoints hit this issue; this test pins down the behavior.
 """
 import math
 
@@ -26,7 +26,7 @@ class TestNormTs:
         assert _norm_ts(raw) == expected
 
     def test_events_and_ai_formats_meet(self):
-        """events(微秒) 与 ai_results(毫秒) 归一化后必须相等 —— 否则 AI 永远关联不上。"""
+        """events (microseconds) and ai_results (milliseconds) must match after normalization -- otherwise AI alerts can never be correlated."""
         from server.routes import _norm_ts
         assert _norm_ts("2026-11-19T22:24:57.046000") == _norm_ts("2026-11-19T22:24:57.046")
 
@@ -42,10 +42,10 @@ class TestRowToDict:
         assert out["rule"] == "x"
 
     def test_timestamp_to_str(self):
-        """pandas Timestamp 必须转成字符串，且归一化后与原值一致。
+        """pandas Timestamp must be converted to string, and equal the original value after normalization.
 
-        str(Timestamp) 是空格分隔（"2026-11-19 22:20:08.926000"），
-        前端拿它回传时由 _norm_ts 统一，这里钉住的是「可序列化 + 归一化等价」。
+        str(Timestamp) is space-separated ("2026-11-19 22:20:08.926000"),
+        which is unified by _norm_ts when sent back by the frontend; this pins down "serializable + normalized equivalence".
         """
         from server.routes import _norm_ts
         f = _row_to_dict()
@@ -55,8 +55,8 @@ class TestRowToDict:
         assert _norm_ts(out["timestamp"]) == "2026-11-19T22:20:08.926"
 
     def test_result_is_json_serializable(self):
-        """核心断言：含 NaN 的行经 _row_to_dict 后必须能 json.dumps。"""
+        """Core assertion: rows containing NaN must be json.dumps-serializable after _row_to_dict."""
         import json
         f = _row_to_dict()
         row = pd.Series({"a": float("nan"), "b": pd.NaT, "c": 1, "d": "s"})
-        json.dumps(f(row))   # 不抛异常即通过
+        json.dumps(f(row))   # passes if no exception is raised

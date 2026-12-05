@@ -11,12 +11,12 @@ File-channel linkage with main.py:
   - POST /api/rules → rules.yaml (guard hot-reloads 3s)
   - PUT /api/config/ai → ai_config.yaml (guard hot-reloads 3s)
 
-v0.6.3 (ADR-050) 资产分级 + 状态机:
-  - GET /api/assets — k8s pod 分组 (v0.5.7 保持) 附带 level/state/rule;
-    docker 模式新增容器清单 (此前只报 k8s API 错误)
-  - POST /api/assets/{id}/confirm|override — 人工决策 (三段留痕)
+v0.6.3 (ADR-050) Asset Classification + State Machine:
+  - GET /api/assets — k8s pod grouping (kept from v0.5.7) with level/state/rule;
+    docker mode adds container inventory (previously only reported k8s API error)
+  - POST /api/assets/{id}/confirm|override — human decisions (3-stage audit trail)
   - GET /api/assets/{id}/audit — auto_inference/human_decision/
-    status_transition 留痕可查 (v0.6.4 前端接入)
+    status_transition audit trail queryable (v0.6.4 frontend integration)
 """
 
 import math
@@ -33,14 +33,14 @@ from server.deps import require_role
 
 router = APIRouter(prefix="/api")
 
-# src/ 注入 — common.py 的注入发生在函数内, 模块级 import core.* 需先行
+# Inject src/ — common.py injects inside functions, so module-level core.* imports need it first
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 from core.assets import AssetClassifier, AssetStore  # noqa: E402
 
-# v0.6.3 (ADR-050): 资产分级器 + 状态存储 (单例; logs/ = 持久挂载目录,
-# 跨容器重建状态仍在; 三段留痕 → logs/assets_audit.log)
+# v0.6.3 (ADR-050): Asset classifier + state store (singleton; logs/ = persistent mount dir,
+# state survives container recreation; 3-stage audit trail → logs/assets_audit.log)
 _ASSET_CLASSIFIER = AssetClassifier(str(common.SCRIPT_DIR / "config" / "assets.yaml"))
 _ASSET_STORE = AssetStore(
     state_file=str(common.LOGS_DIR / "assets.yaml"),
@@ -54,10 +54,10 @@ admin_only = Depends(require_role("admin"))
 
 
 def _row_to_dict(r) -> dict:
-    """pandas Series → JSON 安全 dict。
+    """pandas Series → JSON-safe dict.
 
-    三件事：时间戳转字符串、NaN/NaT 转 None（否则 json.dumps 抛
-    "Out of range float values are not JSON compliant" 直接 500）、其余原样。
+    Three things: convert timestamps to strings, convert NaN/NaT to None (otherwise json.dumps
+    raises "Out of range float values are not JSON compliant" → 500), keep everything else as-is.
     """
     out = {}
     for k, v in r.to_dict().items():
@@ -75,8 +75,8 @@ def _row_to_dict(r) -> dict:
 
 
 def _norm_ts(ts) -> str:
-    """归一化时间戳: events.log(空格+微秒) 与 ai_results( T+毫秒) 统一
-    到 'YYYY-MM-DDTHH:MM:SS.mmm' 可比较格式。"""
+    """Normalize timestamps: unify events.log (space + microseconds) and ai_results (T + milliseconds)
+    to comparable 'YYYY-MM-DDTHH:MM:SS.mmm' format."""
     s = str(ts).strip()
     s = s.replace(' ', 'T')
     if '.' in s:
@@ -88,13 +88,13 @@ def _norm_ts(ts) -> str:
 def _df_records(df, **fill):
     """pandas DataFrame → JSON-safe records (NaN/Inf → None).
 
-    v0.5.6 修复: fillna({"value": None}) 填充不存在的列, NaN/Inf 残留导致
-    ValueError: Out of range float values are not JSON compliant (behaviors 500)。
+    v0.5.6 fix: fillna({"value": None}) failed to fill missing columns; leftover NaN/Inf caused
+    ValueError: Out of range float values are not JSON compliant (behaviors 500).
     """
     if df.empty:
         return []
     df = df.replace([float('inf'), float('-inf')], float('nan'))
-    # astype(object) 先行: float 列 where 填 None 会被强转回 nan
+    # astype(object) first: where(None) on float columns coerces None back to nan
     return df.astype(object).where(pd.notna(df), None).to_dict(orient="records")
 
 
@@ -105,8 +105,8 @@ def _df_records(df, **fill):
 
 @router.get("/overview/stats")
 def overview_stats(user: dict = read_any):
-    # v0.5.6: 尾部窗口统计 (全量 15MB 每次 ~0.4s; 尾部 2000 足够覆盖
-    # 最近状态分布, 大幅提速)
+    # v0.5.6: Tail window stats (full 15MB takes ~0.4s each time; tail 2000 covers
+    # recent state distribution and is much faster)
     events = common.load_events(limit=2000)
     decisions = common.load_decisions()
     ai = common.load_ai_results()
@@ -114,7 +114,7 @@ def overview_stats(user: dict = read_any):
     total = len(events)
     pending = int((events.get('state') == 'pending_review').sum()) \
         if total and 'state' in events.columns else 0
-    # v0.6.4: 白名单命中的 pending 不计入 (与队列口径一致)
+    # v0.6.4: Exclude whitelist-matched pending events (consistent with review queue)
     wl = common.whitelist_list(active_only=True)
     if wl and pending > 0 and 'event' in events.columns:
         pend_rows = events[events['state'] == 'pending_review'].to_dict('records')
@@ -162,13 +162,13 @@ def alerts(limit: int = 50, filter: str = "all", container: str = "",
     events = common.load_events(limit=2000)
     if events.empty:
         return {"events": [], "netblocks": []}
-    # v0.5.6: KPI 下钻筛选 — netblocked / aifp / all
+    # v0.5.6: KPI drill-down filter — netblocked / aifp / all
     if filter == "netblocked" and 'netblocked' in events.columns:
         events = events[events['netblocked'].fillna(False).astype(bool)]
     elif filter == "aifp":
-        # v0.5.6 修复: events.log 的 tier3_ai_verdict 恒为 null (AI 结果
-        # 异步写 ai_results.log 不回写 events) — 筛选必须按 event_ts 关联
-        # ai_results.log, 与 KPI 统计同口径 (此前筛不出与 KPI 39 不一致)
+        # v0.5.6 fix: tier3_ai_verdict in events.log is always null (AI results are written
+        # asynchronously to ai_results.log without backfilling events) — filter must join
+        # ai_results.log by event_ts to match KPI count (previously mismatched KPI 39)
         ai = common.load_ai_results()
         fp_ts = set()
         if not ai.empty and 'ai_verdict' in ai.columns and 'event_ts' in ai.columns:
@@ -179,7 +179,7 @@ def alerts(limit: int = 50, filter: str = "all", container: str = "",
                             .isin(fp_ts)]
         else:
             events = events.iloc[0:0]
-    # v0.5.6: 页面筛选 — 容器/规则/严重度
+    # v0.5.6: Page filters — container / rule / severity
     if container and 'container_id' in events.columns:
         events = events[events['container_id'].astype(str).str.contains(
             container, na=False)]
@@ -201,15 +201,15 @@ def alerts(limit: int = 50, filter: str = "all", container: str = "",
 
 
 def _run_manual_ai(norm_ts: str, row: dict):
-    """后台线程：对单条事件做 AI 复核，结果按 ai_results.log 的既有 schema 追加。
+    """Background thread: perform AI review on a single event, appending result using ai_results.log schema.
 
-    失败不抛出——前台靠轮询 ai_results.log 判定；写入 trigger=manual 便于区分
-    自动闸门触发与人工触发（论文里要分开统计）。
+    Never raises — frontend polls ai_results.log; writes trigger=manual to distinguish
+    automatic gate triggers from manual triggers (tracked separately in evaluation).
     """
     import json as _json
     import time as _time
     try:
-        from detector.ai_analyzer import AIAnalyzer  # src/ 已在模块级注入
+        from detector.ai_analyzer import AIAnalyzer  # src/ already injected at module level
         evt = {
             'container_id': row.get('container_id', ''),
             'event_type': row.get('event_type', ''),
@@ -253,19 +253,19 @@ def _run_manual_ai(norm_ts: str, row: dict):
         }
         with open(common.AI_RESULTS_LOG, 'a', encoding='utf-8') as f:
             f.write(_json.dumps(entry, ensure_ascii=False) + '\n')
-    except Exception as e:  # 后台线程不能把异常抛给请求
+    except Exception as e:  # Background thread must not propagate exceptions to request
         print(f"[Panel] manual AI analysis failed: {e}", file=sys.stderr)
 
 
 @router.get("/alerts/detail")
 def alert_detail(ts: str = "", container_id: str = "", user: dict = read_any):
-    """单事件详情 + 关联 AI 研判 (v0.5.6)。
+    """Single event detail + associated AI analysis (v0.5.6).
 
-    AI 结果在 ai_results.log (异步, events.log 无回写) — 按 event_ts
-    归一化关联, 与 aifp 筛选同口径。
+    AI results live in ai_results.log (async, not written back to events.log) —
+    joined by normalized event_ts, matching the aifp filter.
     """
     if not ts:
-        raise HTTPException(status_code=400, detail="缺少 ts")
+        raise HTTPException(status_code=400, detail="Missing ts")
     events = common.load_events(limit=5000)
     if events.empty:
         return {"event": None, "ai": None}
@@ -294,18 +294,19 @@ def alert_detail(ts: str = "", container_id: str = "", user: dict = read_any):
 
 @router.post("/alerts/analyze")
 def analyze_alert(body: dict, user: dict = write_op):
-    """按需请求 AI 复核（v0.6.7）。
+    """Request on-demand AI review (v0.6.7).
 
-    存在的理由：T3 只对 T2 置信度落在闭区间 [60, 85] 的告警自动触发，
-    高置信度（>85，如 procfs mount 88）与低置信度（<60）的事件永远拿不到
-    AI 意见——而恰恰是高置信度事件最值得复核。本接口补上人工入口。
+    Rationale: T3 only auto-triggers for alerts whose T2 confidence falls in [60, 85];
+    high-confidence (>85, e.g. procfs mount 88) and low-confidence (<60) events never get
+    an AI opinion — yet high-confidence events are often most worth reviewing. This endpoint
+    provides the manual entry point.
 
-    - 已有该 event_ts 的研判结果 → 直接返回 cached，不重复计费
-    - 否则起后台线程分析（实测约 18s），立即返回 pending，前端轮询 detail
+    - If analysis already exists for event_ts → return cached immediately (no duplicate billing)
+    - Otherwise start background thread (takes ~18s), return pending immediately; frontend polls detail
     """
     ts = (body.get("ts") or "").strip()
     if not ts:
-        raise HTTPException(status_code=400, detail="缺少 ts")
+        raise HTTPException(status_code=400, detail="Missing ts")
     norm_ts = _norm_ts(ts)
 
     ai_df = common.load_ai_results()
@@ -316,31 +317,31 @@ def analyze_alert(body: dict, user: dict = write_op):
 
     events = common.load_events(limit=5000)
     if events.empty:
-        raise HTTPException(status_code=404, detail="事件不存在")
+        raise HTTPException(status_code=404, detail="Event not found")
     row = None
     for _, r in events.iterrows():
         if _norm_ts(r.get('timestamp')) == norm_ts:
             row = _row_to_dict(r)
             break
     if row is None:
-        raise HTTPException(status_code=404, detail="事件不存在（可能已滚出最近 5000 条）")
+        raise HTTPException(status_code=404, detail="Event not found (may have rotated out of latest 5000)")
 
     threading.Thread(target=_run_manual_ai, args=(norm_ts, row), daemon=True).start()
     return {"status": "pending"}
 
 @router.get("/review/queue")
 def review_queue(user: dict = read_any):
-    """队列组头默认不含画像 (v0.5.6: k8s API 慢, 收起态零调用);
-    前端展开时调 /review/profile 按需加载。"""
+    """Queue group headers omit profiles by default (v0.5.6: k8s API is slow, zero calls when collapsed);
+    frontend calls /review/profile on expand."""
     events = common.load_events(limit=2000)
     ai = common.load_ai_results()
-    # v0.6.7 修复: events 的时间戳经 pandas 后是 ...ss.uuuuuu（微秒），
-    # ai_results 里是 ...ss.uuu（毫秒）——直接当 key 查永远对不上，
-    # 表现为队列「AI 研判」列恒为 —。两侧统一走 _norm_ts。
+    # v0.6.7 fix: event timestamps from pandas are ...ss.uuuuuu (microseconds),
+    # while ai_results has ...ss.uuu (milliseconds) — direct key lookup never matched,
+    # causing the queue "AI Analysis" column to always show —. Normalize both sides with _norm_ts.
     ai_by_ts = {}
     if not ai.empty and 'event_ts' in ai.columns:
-        # 必须走 _df_records: 直接 to_dict 会把 NaN 带进响应，
-        # JSON 序列化抛 "Out of range float values are not JSON compliant"
+        # Must use _df_records: direct to_dict leaks NaN into the response,
+        # causing JSON serialization error "Out of range float values are not JSON compliant"
         for r in _df_records(ai):
             if r.get('event_ts'):
                 ai_by_ts[_norm_ts(r['event_ts'])] = r
@@ -348,12 +349,12 @@ def review_queue(user: dict = read_any):
     if events.empty or 'state' not in events.columns:
         return {"groups": []}
     pend = events[events['state'] == 'pending_review']
-    # v0.6.0: 排除已判决的容器 (decisions.log 有记录的不再显示)
+    # v0.6.0: Exclude already-decided containers (no longer shown if recorded in decisions.log)
     decisions = common.load_decisions()
     decided_cids = set()
     decided_events = set()
     if not decisions.empty and 'container_id' in decisions.columns:
-        # 容器级判决 → 整组消失；事件级判决（带 event_ts）→ 只剔除那一条
+        # Container-level decision → entire group disappears; event-level (with event_ts) → remove only that row
         ev_col = decisions['event_ts'] if 'event_ts' in decisions.columns else None
         if ev_col is not None:
             by_container = decisions[ev_col.isna()]
@@ -369,8 +370,8 @@ def review_queue(user: dict = read_any):
         pend = pend[[(str(r.get('container_id')),
                       _norm_ts(r.get('timestamp')))
                      not in decided_events for r in pend.to_dict('records')]]
-    # v0.6.4: 白名单过滤 — 命中有效白名单 (comm/容器) 的事件不进队列
-    # (告警已按用户意图放行; 面板层过滤立即生效, guard 检出层抑制留后续迭代)
+    # v0.6.4: Whitelist filter — events matching an active whitelist (comm/container) stay out of queue
+    # (alerts allowed per user intent; panel-level filtering takes effect immediately, guard suppression later)
     wl = common.whitelist_list(active_only=True)
     if wl and not pend.empty:
         def _wl_hit(ev, cid_v):
@@ -401,7 +402,7 @@ def review_queue(user: dict = read_any):
         groups.append({
             "container_id": cid,
             "event_count": len(items),
-            "profile": None,  # 懒加载
+            "profile": None,  # lazy-loaded
             "events": items,
         })
     return {"groups": groups}
@@ -409,27 +410,27 @@ def review_queue(user: dict = read_any):
 
 @router.get("/review/profile")
 def review_profile(container_id: str, user: dict = read_any):
-    """单容器画像 (展开时按需加载, 避免轮询拖慢)。"""
+    """Single container profile (loaded on expand to avoid slowing down polling)."""
     return {"profile": common.get_container_profile(container_id)}
 
 
 @router.post("/review/decision")
 def review_decision(body: dict, user: dict = write_op):
-    """人工判决 (v0.6.4): 三态 confirmed/dismissed/ignored + note 理由留痕。
+    """Human decision (v0.6.4): tri-state confirmed/dismissed/ignored + required note audit trail.
 
-    - confirmed: 认可真实攻击 → 触发响应 (DecisionExecutor 消费)
-    - dismissed: 误报/非攻击 → 供 AI 基线学习(该行为正常)
-    - ignored:   确认是攻击但业务放行 → 供 AI 基线学习(已知风险豁免)
-    note 必填理由; mode 由前端标注 manual|whitelist。
+    - confirmed: true attack → trigger response (consumed by DecisionExecutor)
+    - dismissed: false positive / benign → for AI baseline learning (behavior is normal)
+    - ignored:   confirmed attack but business-exempted → for AI baseline learning (known risk)
+    note is required; mode is tagged by frontend as manual|whitelist.
     """
     cid = body.get("container_id") or ""
     ts = (body.get("ts") or "").strip()
     decision = body.get("decision") or ""
     if decision not in ('confirmed', 'dismissed', 'ignored'):
         raise HTTPException(status_code=400,
-                            detail="decision 必须是 confirmed/dismissed/ignored")
+                            detail="decision must be confirmed/dismissed/ignored")
     if decision in ('dismissed', 'ignored') and not (body.get("note") or "").strip():
-        raise HTTPException(status_code=400, detail="忽略/驳回必须填写理由")
+        raise HTTPException(status_code=400, detail="Reason is required for ignore/dismiss")
     ok, err = common.record_decision(
         cid, decision, int(body.get("event_count", 1)),
         note=(body.get("note") or "").strip(),
@@ -441,37 +442,37 @@ def review_decision(body: dict, user: dict = write_op):
 
 
 # ================================================================
-# Whitelist — v0.6.4 临时放行白名单 (检测规则页子区, 带 valid_until 时效)
+# Whitelist — v0.6.4 temporary allowlist (Rules page subsection, with valid_until TTL)
 # ================================================================
 
 @router.get("/whitelist")
 def whitelist_list(user: dict = read_any):
-    """列出白名单条目 (含已到期, 供规则页清理/续期)。@ active 当前状态。"""
+    """List whitelist entries (including expired, for cleanup/renewal on Rules page). @active status."""
     return {"whitelist": common.whitelist_list(active_only=False)}
 
 
 @router.post("/whitelist")
 def whitelist_add(body: dict, user: dict = write_op):
-    """新增临时放行白名单条目。
+    """Add temporary whitelist entry.
 
-    body: {kind: 'comm'|'container', match, valid_until (ISO 到期),
-           note (理由)}. 到期后 guard 检出层自动恢复告警。
+    body: {kind: 'comm'|'container', match, valid_until (ISO expiration),
+           note (reason)}. Alerts resume automatically in guard detector after expiration.
     """
     kind = (body.get("kind") or "").strip()
     match = (body.get("match") or "").strip()
     valid_until = (body.get("valid_until") or "").strip()
     note = (body.get("note") or "").strip()
     if kind not in ('comm', 'container'):
-        raise HTTPException(status_code=400, detail="kind 必须为 comm/container")
+        raise HTTPException(status_code=400, detail="kind must be comm/container")
     if not match:
-        raise HTTPException(status_code=400, detail="match 不能为空")
+        raise HTTPException(status_code=400, detail="match cannot be empty")
     if not note:
-        raise HTTPException(status_code=400, detail="请填写白名单理由")
+        raise HTTPException(status_code=400, detail="Please provide a whitelist reason")
     ok_fmt, _ = common.whitelist_parse_until(valid_until)
     if not ok_fmt:
         raise HTTPException(
             status_code=400,
-            detail="valid_until 格式非法（需 YYYY-MM-DDTHH:MM:SS，或留空表示永久）")
+            detail="Invalid valid_until format (requires YYYY-MM-DDTHH:MM:SS, or leave blank for permanent)")
     ok, err = common.whitelist_add(kind, match, valid_until, note,
                                    user.get("username", ""))
     if not ok:
@@ -481,10 +482,10 @@ def whitelist_add(body: dict, user: dict = write_op):
 
 @router.delete("/whitelist/{wid}")
 def whitelist_remove(wid: str, user: dict = write_op):
-    """删除一条白名单 (立即恢复对该 matcher 的告警)。"""
+    """Remove a whitelist entry (immediately resumes alerts for that matcher)."""
     ok, err = common.whitelist_remove(wid, user.get("username", ""))
     if not ok:
-        raise HTTPException(status_code=404, detail=err or "白名单条目不存在")
+        raise HTTPException(status_code=404, detail=err or "Whitelist entry not found")
     return {"ok": True}
 
 
@@ -494,7 +495,7 @@ def whitelist_remove(wid: str, user: dict = write_op):
 
 
 def _k8s_client_v1():
-    """复用 common._k8s_pod_profile 的 k8s client 缓存。"""
+    """Reuse k8s client cache from common._k8s_pod_profile."""
     from server.common import _k8s_pod_profile
     v1 = getattr(_k8s_pod_profile, '_v1', None)
     if v1 is None:
@@ -505,21 +506,22 @@ def _k8s_client_v1():
 
 @router.get("/assets")
 def assets(user: dict = read_any):
-    """资产管理 (v0.6.3 ADR-050; v0.6.5.2 运行时共存)。
+    """Asset Management (v0.6.3 ADR-050; v0.6.5.2 runtime coexistence).
 
-    - k8s: pod 按 node 分组 + 服务关联 (v0.5.7) — 每 pod 附带
-      level (auto/override) / state (PENDING_REVIEW → CONFIRMED/
-      OVERRIDDEN) / rule / audit_count; 首次列出自动推断入库存 + 留痕
-    - docker (v0.6.3 新增): 容器清单 + 同样分级字段
-    - v0.6.5.2: 两路**同时**采集并合并返回 —— 此前 k8s 可读即只返回 pod,
-      同机同时存在 k8s 与 docker 时容器完全不可见。现在任一路失败只记入
-      error, 不影响另一路; 前端按 runtime 字段筛选显隐 (默认全显示)。
+    - k8s: pods grouped by node + service association (v0.5.7) — each pod includes
+      level (auto/override) / state (PENDING_REVIEW → CONFIRMED/OVERRIDDEN) / rule /
+      audit_count; first listing auto-infers into inventory + audit trail
+    - docker (added v0.6.3): container list + same classification fields
+    - v0.6.5.2: **both** tracks collected and merged — previously if k8s was readable
+      only pods were returned, hiding docker containers when both coexisted on the same host.
+      Now failure on either track only records an error without affecting the other;
+      frontend filters visibility by runtime (all shown by default).
     """
     result = {"runtimes": [], "total": 0, "runtime": "",
               "nodes": [], "services": [], "containers": []}
     errors = []
 
-    # ---------------- k8s 路 ----------------
+    # ---------------- k8s track ----------------
     v1 = _k8s_client_v1()
     if v1 is not None:
         try:
@@ -547,7 +549,7 @@ def assets(user: dict = read_any):
                     sel = s['selector']
                     if sel and all(labels.get(k) == v for k, v in sel.items()):
                         pod_services.append(s['name'])
-                # v0.6.3: 自动分级 + 状态机 (首次列出即 PENDING_REVIEW + 留痕)
+                # v0.6.3: Auto-classification + state machine (first listing → PENDING_REVIEW + audit trail)
                 rec = _ASSET_STORE.ensure_asset({
                     'id': str(p.metadata.uid)[:12],
                     'name': p.metadata.name,
@@ -569,7 +571,7 @@ def assets(user: dict = read_any):
                     'labels': labels,
                     'created': str(p.metadata.creation_timestamp or '')[:19],
                     'services': pod_services,
-                    # v0.6.3 (ADR-050): 分级 + 状态 + 留痕计数
+                    # v0.6.3 (ADR-050): classification + state + audit count
                     'asset_id': rec.get('id'),
                     'level': rec.get('level'),
                     'level_source': rec.get('level_source'),
@@ -585,9 +587,9 @@ def assets(user: dict = read_any):
             result["runtimes"].append("k8s")
             result["total"] += len(pods)
         except Exception as e:
-            errors.append(f"k8s API 调用失败: {e}")
+            errors.append(f"k8s API call failed: {e}")
 
-    # ---------------- docker 路 ----------------
+    # ---------------- docker track ----------------
     try:
         import docker as _docker
         dclient = _docker.from_env()
@@ -606,12 +608,12 @@ def assets(user: dict = read_any):
                                   .get('Privileged', False))
             except Exception:
                 pass
-            # 容器创建时间: Docker 返回 RFC3339 UTC (...Z), 截断到秒并与
-            # k8s 侧 metadata.creation_timestamp 保持同一格式, 便于面板统一展示
+            # Container creation time: Docker returns RFC3339 UTC (...Z), truncate to seconds
+            # to match k8s metadata.creation_timestamp format for unified panel display
             created = str(c.attrs.get('Created') or '')[:19]
-            # 容器 IP / labels: docker 同样有这两个维度 (统一资产面板不应留空)。
-            #   IP 优先 NetworkSettings.IPAddress, docker 常把它放在各网络下,
-            #   故回退取 Networks 里第一个有值的; labels 用于展示 compose 元数据
+            # Container IP / labels: docker also has both dimensions (unified asset panel shouldn't leave blank).
+            #   Prefer NetworkSettings.IPAddress; docker often puts it under each network,
+            #   so fall back to the first non-empty IP in Networks; labels show compose metadata
             ip = ''
             try:
                 nets = c.attrs.get('NetworkSettings', {})
@@ -639,7 +641,7 @@ def assets(user: dict = read_any):
         result["runtimes"].append("docker")
         result["total"] += len(items)
     except Exception as e:
-        errors.append(f"docker API 不可用: {e}")
+        errors.append(f"docker API unavailable: {e}")
 
     result["runtime"] = "+".join(result["runtimes"]) if result["runtimes"] else "none"
     if errors:
@@ -648,14 +650,14 @@ def assets(user: dict = read_any):
 
 
 # ================================================================
-# v0.6.3 (ADR-050): 资产确认 / 覆盖 / 三段留痕
+# v0.6.3 (ADR-050): Asset Confirm / Override / 3-Stage Audit Trail
 # ================================================================
 
 
 @router.post("/assets/{asset_id}/confirm")
 def asset_confirm(asset_id: str, body: dict, user: dict = write_op):
-    """资产确认: PENDING_REVIEW → CONFIRMED (operator+) —
-    human_decision + status_transition 留痕 (ADR-050)。"""
+    """Confirm asset: PENDING_REVIEW → CONFIRMED (operator+) —
+    human_decision + status_transition audit trail (ADR-050)."""
     reason = (body.get('reason') or '').strip()
     try:
         rec = _ASSET_STORE.confirm(asset_id, user['username'], reason)
@@ -667,8 +669,8 @@ def asset_confirm(asset_id: str, body: dict, user: dict = write_op):
 
 @router.post("/assets/{asset_id}/revert")
 def asset_revert(asset_id: str, body: dict, user: dict = admin_only):
-    """撤销确认/覆盖: CONFIRMED|OVERRIDDEN → PENDING_REVIEW (admin) —
-    防误操作。资产重回待确认队列并恢复闪烁提示, 级别保留人工值不回滚。"""
+    """Revert confirm/override: CONFIRMED|OVERRIDDEN → PENDING_REVIEW (admin) —
+    safety undo. Asset returns to pending queue with blinking indicator; level keeps manual value."""
     reason = (body.get('reason') or '').strip()
     try:
         rec = _ASSET_STORE.revert(asset_id, user['username'], reason)
@@ -682,12 +684,12 @@ def asset_revert(asset_id: str, body: dict, user: dict = admin_only):
 
 @router.post("/assets/{asset_id}/override")
 def asset_override(asset_id: str, body: dict, user: dict = admin_only):
-    """级别覆盖: 资产转 OVERRIDDEN, 级别以人工为准 (admin) —
-    human_decision + status_transition 留痕。"""
+    """Override level: asset transitions to OVERRIDDEN, manual level takes precedence (admin) —
+    human_decision + status_transition audit trail."""
     level = (body.get('level') or '').strip()
     reason = (body.get('reason') or '').strip()
     if not reason:
-        raise HTTPException(status_code=400, detail="覆盖必须填写理由")
+        raise HTTPException(status_code=400, detail="Reason is required for override")
     try:
         rec = _ASSET_STORE.override(asset_id, level, user['username'], reason)
     except KeyError as e:
@@ -700,7 +702,7 @@ def asset_override(asset_id: str, body: dict, user: dict = admin_only):
 
 @router.get("/assets/{asset_id}/audit")
 def asset_audit(asset_id: str, user: dict = read_any):
-    """三段留痕可查: auto_inference / human_decision / status_transition。"""
+    """Query 3-stage audit trail: auto_inference / human_decision / status_transition."""
     return {'asset_id': asset_id,
             'audit': _ASSET_STORE.audit_log(asset_id)}
 
@@ -713,7 +715,7 @@ def asset_audit(asset_id: str, user: dict = read_any):
 @router.get("/behaviors")
 def behaviors(container: str = "", syscall: str = "", host_only: bool = False,
               limit: int = 500, user: dict = read_any):
-    # v0.5.6: 只读尾部 limit 行 — 全量解析 58MB 文件需 ~2s
+    # v0.5.6: Read only tail limit lines — parsing full 58MB file takes ~2s
     df = common.load_behavior_log(limit=limit)
     if df.empty:
         return {"events": []}
@@ -736,45 +738,45 @@ def behaviors(container: str = "", syscall: str = "", host_only: bool = False,
 
 
 # ================================================================
-# Attack Chain (v0.5.8) — 行为时间窗 → 阶段聚合 (方框箭头流程图)
+# Attack Chain (v0.5.8) — Behavior time window → phase aggregation (flowchart)
 # ================================================================
 
-# 阶段启发式: 事件类型/目标 → 攻击阶段
+# Phase heuristics: event type/target → attack phase
 _PHASE_RULES = [
-    # (阶段名, 匹配函数) — 按优先级, 第一个命中
-    ('窃取数据', lambda e: e.get('event_type') == 'openat' and
+    # (phase_name, matcher_fn) — ordered by priority, first match wins
+    ('Exfiltration', lambda e: e.get('event_type') == 'openat' and
         any(k in str(e.get('target_path', '')) for k in
             ('shadow', 'kcore', 'kallsyms', 'docker.sock', 'host_'))),
-    ('外联 C2', lambda e: e.get('event_type') == 'connect' and
+    ('C2 Outbound', lambda e: e.get('event_type') == 'connect' and
         e.get('daddr', 0) not in (0,)),
-    ('利用执行', lambda e: e.get('event_type') == 'execve' and
+    ('Execution', lambda e: e.get('event_type') == 'execve' and
         e.get('comm') in ('sh', 'bash', 'dash', 'curl', 'wget', 'nc',
                           'ncat', 'python3', 'nsenter', 'mount')),
-    ('提权逃逸', lambda e: e.get('event_type') in ('mount', 'capset') or
+    ('Privilege Escalation', lambda e: e.get('event_type') in ('mount', 'capset') or
         (e.get('event_type') == 'ptrace')),
-    ('侦察探测', lambda e: e.get('event_type') == 'openat' and
+    ('Reconnaissance', lambda e: e.get('event_type') == 'openat' and
         any(str(e.get('target_path', '')).startswith(p) for p in
             ('/etc', '/proc', '/var/run'))),
 ]
 _PHASE_COLORS = {
-    '侦查探测': '#4a7dbd', '提权逃逸': '#c25e5e', '利用执行': '#c98a3d',
-    '外联 C2': '#8b6bbd', '窃取数据': '#4a9e8a',
+    'Reconnaissance': '#4a7dbd', 'Privilege Escalation': '#c25e5e', 'Execution': '#c98a3d',
+    'C2 Outbound': '#8b6bbd', 'Exfiltration': '#4a9e8a',
 }
 
 
 @router.get("/attack-chain")
 def attack_chain(container: str = "", ts: str = "", window: int = 600,
                  user: dict = read_any):
-    """攻击链: 容器全周期行为 → 分阶段步骤 (v0.5.8)。
+    """Attack chain: container lifecycle behaviors → phased steps (v0.5.8).
 
-    container (ns/pod) 必填; ts 可选 — 不传时取该容器最近告警为锚点,
-    时间窗 = [最近告警 - window, 最近告警]。返回:
+    container (ns/pod) required; ts optional — if omitted, uses the container's latest alert
+    as anchor, time window = [latest_alert - window, latest_alert]. Returns:
       {steps: [{phase, rel, events}], alerts: [{ts, rule}], window}
     """
     if not container:
-        return {"steps": [], "alerts": [], "error": "缺少 container"}
+        return {"steps": [], "alerts": [], "error": "Missing container"}
     import datetime as _dt
-    # 查容器最近告警 (events.log) — ts 未传时定位锚点
+    # Look up container's latest alert (events.log) — locate anchor when ts is omitted
     alerts_df = common.load_events(limit=5000)
     alerts = []
     if not alerts_df.empty and 'container_id' in alerts_df.columns:
@@ -785,23 +787,23 @@ def attack_chain(container: str = "", ts: str = "", window: int = 600,
     if ts:
         norm_alert = _norm_ts(ts)
     elif alerts:
-        norm_alert = alerts[-1]['ts']  # 最近告警
+        norm_alert = alerts[-1]['ts']  # latest alert
     else:
-        return {"steps": [], "alerts": [], "error": f"容器 {container} 无告警"}
+        return {"steps": [], "alerts": [], "error": f"No alerts for container {container}"}
 
-    # v0.5.8: 跨轮转文件全量 (攻击链需完整时间窗, 低频)
+    # v0.5.8: Scan across rotated files (attack chain needs full time window, low frequency)
     df = common.load_behavior_rotated(limit=0)
     if df.empty:
-        return {"steps": [], "alerts": alerts, "error": "无行为数据"}
+        return {"steps": [], "alerts": alerts, "error": "No behavior data"}
     try:
         alert_dt = _dt.datetime.fromisoformat(norm_alert)
     except ValueError:
-        return {"steps": [], "alerts": alerts, "error": "时间戳格式无效"}
+        return {"steps": [], "alerts": alerts, "error": "Invalid timestamp format"}
 
-    # 过滤容器 + 时间窗 + 系统 comm (runc 初始化/containerd 噪声)
+    # Filter by container + time window + system comms (runc init / containerd noise)
     df = df[df.get('container_id', '').astype(str) == container]
     if df.empty:
-        return {"steps": [], "alerts": alerts, "error": f"容器 {container} 无行为数据"}
+        return {"steps": [], "alerts": alerts, "error": f"No behavior data for container {container}"}
 
     _SYS_COMMS = ('runc', 'runc:[2:INIT]', 'containerd', 'containerd-shim',
                   'k3s-server', 'kubelet', 'pause', 'systemd', 'coredns',
@@ -821,9 +823,9 @@ def attack_chain(container: str = "", ts: str = "", window: int = 600,
         if t is None:
             continue
         delta = (t - alert_dt).total_seconds()
-        if delta > 0 or delta < -window:  # 全周期: 最近告警往前 window 秒
+        if delta > 0 or delta < -window:  # Full window: window seconds prior to latest alert
             continue
-        # daddr int → IP (v0.5.8: connect 事件显示目标 IP)
+        # daddr int → IP (v0.5.8: connect events show target IP)
         daddr = r.get('daddr')
         if isinstance(daddr, int) and daddr > 0:
             daddr = (f"{(daddr >> 24) & 0xFF}.{(daddr >> 16) & 0xFF}."
@@ -837,9 +839,9 @@ def attack_chain(container: str = "", ts: str = "", window: int = 600,
             'pid': int(r.get('pid') or 0),
         })
 
-    # 阶段聚合: 同阶段连续合并; 事件同 comm+target 去重计数 (v0.5.8)
+    # Phase aggregation: merge consecutive same-phase steps; deduplicate & count by comm+target (v0.5.8)
     def _merge_ev(steps, ev):
-        """把 ev 合并进步骤的事件列表 (同 comm+target 合并计数)。"""
+        """Merge ev into step's event list (aggregate count for identical comm+target)."""
         evs = steps['events']
         for e in evs:
             if e['comm'] == ev['comm'] and e['target'] == ev['target'] \
@@ -851,25 +853,25 @@ def attack_chain(container: str = "", ts: str = "", window: int = 600,
 
     steps = []
     for ev in rows:
-        phase = next((p for p, fn in _PHASE_RULES if fn(ev)), '其他')
+        phase = next((p for p, fn in _PHASE_RULES if fn(ev)), 'Other')
         if steps:
             last = steps[-1]
-            # 相邻: 同阶段 或 (前是其他 且 再前同当前阶段) 或 (当前其他 且 前同阶段)
+            # Adjacent: same phase, or (previous was Other and one before matches current), or (current Other and previous matches)
             merge = False
             if last['phase'] == phase:
                 merge = True
-            elif last['phase'] == '其他' and len(steps) >= 2 and \
+            elif last['phase'] == 'Other' and len(steps) >= 2 and \
                     steps[-2]['phase'] == phase and \
                     ev['rel'] - last['end_rel'] <= 3:
                 merge = True
-            elif phase == '其他' and last['phase'] != '其他' and \
+            elif phase == 'Other' and last['phase'] != 'Other' and \
                     ev['rel'] - last['end_rel'] <= 3:
                 merge = True
             if merge:
                 _merge_ev(steps[-1], ev)
                 steps[-1]['end_rel'] = ev['rel']
                 steps[-1]['abs_end'] = ev['ts']
-                if phase != '其他':
+                if phase != 'Other':
                     steps[-1]['phase'] = phase
                 continue
         steps.append({
@@ -880,8 +882,8 @@ def attack_chain(container: str = "", ts: str = "", window: int = 600,
             'events': [{'event_type': ev['event_type'], 'comm': ev['comm'],
                         'target': ev['target'], 'rel': ev['rel'], 'count': 1}],
         })
-    # 去掉纯"其他"步骤
-    steps = [s for s in steps if s['phase'] != '其他']
+    # Drop pure "Other" steps
+    steps = [s for s in steps if s['phase'] != 'Other']
     return {"steps": steps, "alerts": alerts, "window": window, "error": None}
 
 
@@ -893,7 +895,7 @@ def attack_chain(container: str = "", ts: str = "", window: int = 600,
 @router.get("/rules")
 def rules(user: dict = read_any):
     rule_list = common.load_rules()
-    # v0.5.6: join 审计 — 每条规则的来源/操作者/时间 (初始内置规则无审计 → '-')
+    # v0.5.6: join audit — source/operator/timestamp per rule (built-in rules without audit → '-')
     audit = common.load_rule_audit()
     by_name = {}
     if not audit.empty and 'rule_name' in audit.columns:
@@ -921,7 +923,7 @@ def add_rule(body: dict, user: dict = write_op):
     rule = body.get("rule")
     source = body.get("source", "manual")
     if not rule:
-        raise HTTPException(status_code=400, detail="缺少 rule")
+        raise HTTPException(status_code=400, detail="Missing rule")
     ok, err = common.append_rule_to_yaml(rule, source, user['username'])
     if not ok:
         raise HTTPException(status_code=400, detail=err)
@@ -930,12 +932,12 @@ def add_rule(body: dict, user: dict = write_op):
 
 @router.put("/rules/{rule_name}")
 def update_rule(rule_name: str, body: dict, user: dict = write_op):
-    """v0.6.4: 修改已有规则 (按名)。body: {rule: new_rule, source}。
-    重写 rules.yaml (保序), 热重载 3s 生效, 审计 rules_audit.log。
+    """v0.6.4: Update existing rule (by name). body: {rule: new_rule, source}.
+    Rewrites rules.yaml (preserving order), hot-reloads in 3s, audits to rules_audit.log.
     """
     new_rule = body.get("rule")
     if not new_rule:
-        raise HTTPException(status_code=400, detail="缺少 rule")
+        raise HTTPException(status_code=400, detail="Missing rule")
     ok, err = common.update_rule(rule_name, new_rule,
                                  body.get("source", "manual"),
                                  user['username'])
@@ -946,10 +948,10 @@ def update_rule(rule_name: str, body: dict, user: dict = write_op):
 
 @router.delete("/rules/{rule_name}")
 def delete_rule(rule_name: str, user: dict = write_op):
-    """v0.6.4: 删除已有规则 (按名)。重写 rules.yaml, 热重载, 审计。"""
+    """v0.6.4: Delete existing rule (by name). Rewrites rules.yaml, hot-reloads, audits."""
     ok, err = common.remove_rule(rule_name, user['username'])
     if not ok:
-        raise HTTPException(status_code=404, detail=err or "规则不存在")
+        raise HTTPException(status_code=404, detail=err or "Rule not found")
     return {"ok": True}
 
 
@@ -985,15 +987,15 @@ def ai_rule_decision(body: dict, user: dict = write_op):
     decision = body.get("decision") or ""
     rule = body.get("rule")
     if decision not in ('confirmed', 'dismissed'):
-        raise HTTPException(status_code=400, detail="decision 必须是 confirmed/dismissed")
+        raise HTTPException(status_code=400, detail="decision must be confirmed/dismissed")
     if decision == 'confirmed':
         if not rule:
-            raise HTTPException(status_code=400, detail="缺少 rule")
+            raise HTTPException(status_code=400, detail="Missing rule")
         ok, err = common.append_rule_to_yaml(rule, "ai_suggestion",
                                              user['username'])
         if not ok:
             raise HTTPException(status_code=400, detail=err)
-    # 去重标记 (scope=suggested_rule, container_id=event_ts — 与 streamlit 一致)
+    # Deduplication marker (scope=suggested_rule, container_id=event_ts — consistent with streamlit)
     ok, err = common.record_decision(event_ts, decision, 1, scope="suggested_rule")
     if not ok:
         raise HTTPException(status_code=500, detail=err)
@@ -1012,7 +1014,7 @@ def get_ai_config(user: dict = read_any):
 
 @router.put("/config/ai")
 def put_ai_config(body: dict, user: dict = write_op):
-    # merge 语义: 请求未带 api_key 时保留现有 (防止留空输入框覆盖掉 key → AI 禁用)
+    # Merge semantics: preserve existing api_key if omitted (avoid blank input overwriting key → disabling AI)
     merged = dict(body)
     if not merged.get('api_key'):
         try:
@@ -1030,7 +1032,7 @@ def put_ai_config(body: dict, user: dict = write_op):
 
 
 # ================================================================
-# AI Profiles (v0.5.7) — 多配置管理
+# AI Profiles (v0.5.7) — Multi-profile management
 # ================================================================
 
 
@@ -1061,10 +1063,11 @@ def delete_profile(name: str, user: dict = write_op):
 
 @router.post("/ai/models")
 def fetch_ai_models(body: dict, user: dict = write_op):
-    """拉取模型列表。
+    """Fetch model list.
 
-    api_key 留空时回落到当前生效配置里已保存的 key —— 面板只展示掩码
-    (sk-a****)，前端拿不到明文，不回退就必然 401。
+    Falls back to the saved key in the active config when api_key is blank —
+    the panel only displays a masked key (sk-a****), so the frontend has no plaintext
+    and would always 401 without this fallback.
     """
     key = (body.get("api_key") or "").strip()
     if not key:
@@ -1072,7 +1075,7 @@ def fetch_ai_models(body: dict, user: dict = write_op):
     if not key:
         raise HTTPException(
             status_code=400,
-            detail="未填写 API Key，且当前配置中没有已保存的 Key")
+            detail="No API Key provided, and no saved Key found in current config")
     models, err = common.fetch_models(body.get("base_url", ""), key)
     if err:
         raise HTTPException(status_code=400, detail=err)
@@ -1108,9 +1111,9 @@ def add_member(body: dict, user: dict = admin_only):
     password = body.get("password") or ""
     role = body.get("role") or ""
     if role not in ('admin', 'operator', 'analyst'):
-        raise HTTPException(status_code=400, detail="非法角色")
+        raise HTTPException(status_code=400, detail="Invalid role")
     if not common.AUTH.create_user(username, password, role, is_initial=True):
-        raise HTTPException(status_code=400, detail="创建失败（用户名存在或密码过短）")
+        raise HTTPException(status_code=400, detail="Creation failed (username exists or password too short)")
     return {"ok": True}
 
 
@@ -1125,20 +1128,20 @@ def issue_token(body: dict, user: dict = admin_only):
     ttl = int(body.get("ttl", 180))
     note = (body.get("note") or "").strip()[:100]
     for_user = (body.get("for_user") or "").strip()
-    # v0.5.7: 授权对象校验 — 只能授权给比自己权限低的角色
+    # v0.5.7: Grantee check — can only grant to roles strictly lower than grantor's
     if for_user:
         from server.auth import ROLE_RANK
         grantor_role = common.AUTH.get_role(user['username'])
         for_role = common.AUTH.get_role(for_user)
         if not for_role:
-            raise HTTPException(status_code=400, detail=f"授权对象 {for_user} 不存在")
+            raise HTTPException(status_code=400, detail=f"Grantee {for_user} does not exist")
         if ROLE_RANK.get(for_role, 0) >= ROLE_RANK.get(grantor_role, 0):
             raise HTTPException(status_code=403,
-                                detail="不能授权给自己/同级/更高权限的账号")
+                                detail="Cannot grant token to self, equal, or higher-privilege account")
     token = common.TOKENS.generate(purpose, user['username'], ttl, note,
                                    for_user)
     if not token:
-        raise HTTPException(status_code=403, detail="无权签发该目的 token")
+        raise HTTPException(status_code=403, detail="Not authorized to issue token for this purpose")
     return {"token": token, "purpose": purpose, "note": note,
             "for_user": for_user}
 
@@ -1148,7 +1151,7 @@ def consume_token(body: dict, user: dict = read_any):
     token = body.get("token") or ""
     purpose = body.get("purpose") or ""
     if not common.TOKENS.verify(token, purpose, user['username']):
-        raise HTTPException(status_code=400, detail="token 无效/过期/已用")
+        raise HTTPException(status_code=400, detail="Token invalid, expired, or already used")
     return {"ok": True}
 
 

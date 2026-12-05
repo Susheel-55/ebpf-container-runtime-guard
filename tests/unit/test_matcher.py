@@ -1,9 +1,9 @@
-"""匹配器单测 (v0.4.0 规则引擎重构)
+"""Matcher unit tests (v0.4.0 rule engine refactoring)
 
-- 叶子/组合表驱动: 操作符矩阵 + 嵌套求值 + 边界
-- 迁移等价性: fixture 旧规则 vs config 新规则, 事件池逐条一致 (安全网)
-- 迁移脚本输出与 config 结构一致
-- reload 校验语义: 坏规则保留旧集, 首次加载失败即 raise
+- Leaf/combinator table-driven: operator matrix + nested evaluation + edge cases
+- Migration equivalence: fixture old rules vs config new rules, event pool checked item-by-item (safety net)
+- Migration script output matches config structure
+- Reload validation semantics: invalid rules preserve old ruleset, initial load failure raises immediately
 """
 import fnmatch
 from pathlib import Path
@@ -18,7 +18,7 @@ from scripts.migrate_rules_v04 import migrate_rule
 FIXTURES = Path(__file__).parent / "fixtures"
 CONFIG_RULES = Path(__file__).resolve().parents[2] / "config" / "rules.yaml"
 
-# 合成事件池: 覆盖全部规则 × 边界 (白名单 comm、通配路径、字段缺失)
+# Synthetic event pool: covers all rules x edge cases (whitelisted comm, wildcard paths, missing fields)
 EVENT_POOL = [
     # mount
     {"event_type": "mount", "pid": 100, "comm": "attacker", "container_id": "c1", "fstype": "proc", "target_path": "/tmp/host_proc"},
@@ -31,11 +31,11 @@ EVENT_POOL = [
     {"event_type": "mount", "pid": 100, "comm": "attacker", "container_id": "c1", "fstype": "ext4", "target_path": "/mnt/data"},
     {"event_type": "mount", "pid": 100, "comm": "attacker", "container_id": "c1", "target_path": "/var/run/docker.sock"},
     {"event_type": "mount", "pid": 100, "comm": "attacker", "container_id": "c1", "fstype": "tmpfs", "target_path": "/run/docker.sock"},
-    {"event_type": "mount", "pid": 100, "fstype": "proc", "target_path": "/tmp/host_proc"},  # comm 缺失
+    {"event_type": "mount", "pid": 100, "fstype": "proc", "target_path": "/tmp/host_proc"},  # missing comm
     # ptrace
     {"event_type": "ptrace", "pid": 200, "comm": "gdb", "container_id": "c1", "target_pid": 1, "request": "PTRACE_ATTACH"},
     {"event_type": "ptrace", "pid": 200, "comm": "gdb", "container_id": "c1", "target_pid": 42, "request": "PTRACE_ATTACH"},
-    {"event_type": "ptrace", "pid": 200, "comm": "gdb", "container_id": "c1", "request": "PTRACE_ATTACH"},  # target_pid 缺失
+    {"event_type": "ptrace", "pid": 200, "comm": "gdb", "container_id": "c1", "request": "PTRACE_ATTACH"},  # missing target_pid
     # execve
     {"event_type": "execve", "pid": 300, "comm": "nsenter", "container_id": "c1", "target_path": "/usr/bin/nsenter"},
     {"event_type": "execve", "pid": 300, "comm": "nsenter", "container_id": "c1", "target_path": "/usr/bin/other"},
@@ -45,15 +45,15 @@ EVENT_POOL = [
     {"event_type": "execve", "pid": 300, "comm": "curl", "container_id": "c1", "target_path": "/usr/bin/curl"},
     {"event_type": "execve", "pid": 300, "comm": "attacker", "container_id": "c1", "target_path": "/usr/bin/wget"},
     {"event_type": "execve", "pid": 300, "comm": "attacker", "container_id": "c1", "target_path": "/usr/bin/python3"},
-    {"event_type": "execve", "pid": 300, "comm": "attacker", "container_id": "c1"},  # target_path 缺失
+    {"event_type": "execve", "pid": 300, "comm": "attacker", "container_id": "c1"},  # missing target_path
     # connect
     {"event_type": "connect", "pid": 400, "comm": "nc", "container_id": "c1", "daddr": 3232235521, "dport": 4444},
     {"event_type": "connect", "pid": 400, "comm": "dockerd", "container_id": "c1", "daddr": 3232235521, "dport": 443},
     {"event_type": "connect", "pid": 400, "comm": "docker-proxy", "container_id": "c1", "daddr": 3232235521, "dport": 80},
     {"event_type": "connect", "pid": 400, "comm": "curl", "container_id": "c1", "daddr": 3232235521, "dport": 443},
-    {"event_type": "connect", "pid": 400, "comm": "attacker", "container_id": "c1", "dport": 4444},  # daddr 缺失
-    {"event_type": "connect", "pid": 400, "comm": "nc", "container_id": "c1"},  # dport 缺失
-    {"event_type": "connect", "pid": 400, "daddr": 3232235521, "dport": 443},  # comm 缺失
+    {"event_type": "connect", "pid": 400, "comm": "attacker", "container_id": "c1", "dport": 4444},  # missing daddr
+    {"event_type": "connect", "pid": 400, "comm": "nc", "container_id": "c1"},  # missing dport
+    {"event_type": "connect", "pid": 400, "daddr": 3232235521, "dport": 443},  # missing comm
     # openat
     {"event_type": "openat", "pid": 500, "comm": "attacker", "container_id": "c1", "target_path": "/etc/shadow"},
     {"event_type": "openat", "pid": 500, "comm": "runc:[2:INIT]", "container_id": "c1", "target_path": "/etc/shadow"},
@@ -85,7 +85,7 @@ def new_rules():
     return data["rules"]
 
 
-# ---- v0.3 参照实现 (迁移等价性基准, 与历史 engine.py 逐字一致) ----
+# ---- v0.3 reference implementation (migration equivalence baseline, verbatim match with historical engine.py) ----
 
 def _legacy_match(event, condition):
     for key, expected in condition.items():
@@ -108,7 +108,7 @@ def _legacy_is_excluded(event, exclude):
         if isinstance(patterns, str):
             patterns = [patterns]
         for pattern in patterns:
-            # 精确匹配优先——fnmatch 把 [2:INIT] 当字符集 (v0.3.11 修复)
+            # Exact match first — fnmatch treats [2:INIT] as a character class (fixed in v0.3.11)
             if actual == pattern:
                 return True
             if fnmatch.fnmatch(actual, pattern):
@@ -117,7 +117,7 @@ def _legacy_is_excluded(event, exclude):
 
 
 def _legacy_check(rule, event):
-    """旧 check_event 的单规则逻辑 (不含 event_type 索引)"""
+    """Single-rule logic of legacy check_event (without event_type index)"""
     if not _legacy_match(event, rule["condition"]):
         return False
     return not _legacy_is_excluded(event, rule.get("exclude", {}))
@@ -125,15 +125,15 @@ def _legacy_check(rule, event):
 
 class TestLeafMatch:
     @pytest.mark.parametrize("cond,event,expected", [
-        # 标量精确
+        # Scalar exact match
         ({"comm": "bash"}, {"comm": "bash"}, True),
         ({"comm": "bash"}, {"comm": "zsh"}, False),
         ({"target_pid": 1}, {"target_pid": 1}, True),
         ({"target_pid": 1}, {"target_pid": 2}, False),
-        # 列表 OR 精确
+        # List OR exact match
         ({"comm": ["bash", "dash"]}, {"comm": "dash"}, True),
         ({"comm": ["bash", "dash"]}, {"comm": "fish"}, False),
-        ({"comm": ["bash", "dash"]}, {"pid": 1}, False),  # 字段缺失
+        ({"comm": ["bash", "dash"]}, {"pid": 1}, False),  # missing field
         # neq
         ({"comm": {"neq": "runc"}}, {"comm": "bash"}, True),
         ({"comm": {"neq": "runc"}}, {"comm": "runc"}, False),
@@ -146,7 +146,7 @@ class TestLeafMatch:
         ({"target_path": {"endswith": ".sh"}}, {"target_path": "evil.py"}, False),
         ({"comm": {"contains": "dock"}}, {"comm": "dockerd"}, True),
         ({"comm": {"contains": "dock"}}, {"comm": "runc"}, False),
-        # glob (含精确优先回归: runc:[2:INIT])
+        # glob (including exact-first regression: runc:[2:INIT])
         ({"target_path": {"glob": "/proc/thread-self/fd/*"}}, {"target_path": "/proc/thread-self/fd/3"}, True),
         ({"target_path": {"glob": "/proc/thread-self/fd/*"}}, {"target_path": "/tmp/x"}, False),
         ({"comm": {"glob": "runc:[2:INIT]"}}, {"comm": "runc:[2:INIT]"}, True),
@@ -156,7 +156,7 @@ class TestLeafMatch:
         ({"fstype": {"exists": True}}, {"comm": "runc"}, False),
         ({"fstype": {"exists": False}}, {"fstype": "proc"}, False),
         ({"fstype": {"exists": False}}, {"comm": "runc"}, True),
-        # 列表内嵌操作符元素 (OR 语义)
+        # Embedded operator elements inside list (OR semantics)
         ({"target_path": ["/etc/shadow", {"endswith": "docker.sock"}]}, {"target_path": "/run/docker.sock"}, True),
         ({"target_path": ["/etc/shadow", {"endswith": "docker.sock"}]}, {"target_path": "/etc/hosts"}, False),
         ({"comm": [{"glob": "runc:[2:INIT]"}, "bash"]}, {"comm": "runc:[2:INIT]"}, True),
@@ -164,9 +164,9 @@ class TestLeafMatch:
         ({"cap_effective": {"bitand": 2097152}}, {"cap_effective": 2097152}, True),   # CAP_SYS_ADMIN
         ({"cap_effective": {"bitand": 2097152}}, {"cap_effective": 1048576}, False),  # CAP_SYS_RAWIO
         ({"cap_effective": {"bitand": 2097152}}, {"cap_effective": 2097152 | 1}, True),
-        ({"cap_effective": {"bitand": 2097152}}, {"comm": "x"}, False),  # 字段缺失
-        ({"cap_effective": {"bitand": "2097152"}}, {"cap_effective": 2097152}, False),  # 非 int 值
-        ({"cap_effective": [{"bitand": 2097152}, 0]}, {"cap_effective": 2097152}, True),  # list 内嵌
+        ({"cap_effective": {"bitand": 2097152}}, {"comm": "x"}, False),  # missing field
+        ({"cap_effective": {"bitand": "2097152"}}, {"cap_effective": 2097152}, False),  # non-int value
+        ({"cap_effective": [{"bitand": 2097152}, 0]}, {"cap_effective": 2097152}, True),  # embedded in list
     ])
     def test_leaf(self, detector, cond, event, expected):
         (field, spec), = cond.items()
@@ -184,7 +184,7 @@ class TestLeafMatch:
          {"fstype": "ext4", "comm": "bash"}, False),
         ({"not": {"comm": ["dockerd"]}}, {"comm": "attacker"}, True),
         ({"not": {"comm": ["dockerd"]}}, {"comm": "dockerd"}, False),
-        # 嵌套 3 层
+        # Nested 3 levels
         ({"all": [{"fstype": "proc"},
                   {"not": {"any": [{"comm": ["dockerd", "containerd"]},
                                    {"fstype": "cgroup"}]}}]},
@@ -197,9 +197,9 @@ class TestLeafMatch:
                   {"not": {"any": [{"comm": ["dockerd", "containerd"]},
                                    {"fstype": "cgroup"}]}}]},
          {"fstype": "cgroup", "comm": "attacker"}, False),
-        # 字段缺失下的 not (comm 缺失 → 叶子 False → not → True)
+        # not with missing field (comm missing -> leaf False -> not -> True)
         ({"not": {"comm": ["dockerd"]}}, {"pid": 1}, True),
-        # 空列表语义 (校验层拒绝, 求值层兜底)
+        # Empty list semantics (rejected at validation layer, fallback at eval layer)
         ({"all": []}, {"comm": "x"}, True),
         ({"any": []}, {"comm": "x"}, False),
     ])
@@ -207,7 +207,7 @@ class TestLeafMatch:
         assert detector._eval_node(cond, event) == expected
 
     def test_runc_bracket_regression(self, detector):
-        """v0.3.11 回归: runc:[2:INIT] 不能被 fnmatch 字符集误判"""
+        """v0.3.11 regression: runc:[2:INIT] must not be misclassified as an fnmatch character class"""
         cond = {"not": {"any": [{"comm": ["dockerd", "containerd", "runc:[2:INIT]", "runc"]}]}}
         assert detector._eval_node(cond, {"comm": "runc:[2:INIT]"}) is False
         assert detector._eval_node(cond, {"comm": "bash"}) is True
@@ -215,11 +215,12 @@ class TestLeafMatch:
 
 class TestMigrationEquivalence:
     def test_migration_output_matches_config(self, old_rules, new_rules):
-        """迁移脚本输出与 config/rules.yaml 同名规则逐条一致 (迁移忠实性)
+        """Migration script output matches same-named rules in config/rules.yaml one by one (migration fidelity)
 
-        v0.4.2 起 config 含新增规则 (12 条), 只对比迁移覆盖的 10 条。
-        v0.5.6: reverse_shell 被人工扩充排除列表 (coredns/traefik 等系统
-        组件防误报) — 属规则增强非迁移产物, 特判: 仅验证迁移部分一致。
+        Since v0.4.2, config contains new rules (12 rules); only compare the 10 rules covered by migration.
+        v0.5.6: reverse_shell exclusion list was manually expanded (coredns/traefik etc. system
+        components to prevent false positives) — rule enhancement rather than migration output;
+        special-cased to verify only the migrated subset matches.
         """
         migrated = [r for r in new_rules if r["name"] in {o["name"]
                                                           for o in old_rules}]
@@ -227,36 +228,37 @@ class TestMigrationEquivalence:
         for old, new in zip(old_rules, migrated):
             assert old["name"] == new["name"]
             if old["name"] == "nsenter_escape":
-                # v0.6.6 实测修正: 原条件 comm=nsenter AND target_path=/usr/bin/nsenter
-                # 两个字段从不在同一条 execve 记录中共现（见 config/rules.yaml 注释），
-                # 导致漏报。人工去掉 comm 条件并把路径扩为主流安装位置 —— 属规则增强
-                # 非迁移产物，特判：验证「路径是超集 + comm 已移除」。
+                # v0.6.6 empirical fix: original condition comm=nsenter AND target_path=/usr/bin/nsenter
+                # never co-occurred in the same execve record (see config/rules.yaml comments),
+                # causing false negatives. Manually removed comm condition and expanded paths to
+                # common install locations — rule enhancement rather than migration output;
+                # special-cased to verify "paths are a superset + comm removed".
                 migrated_cond = migrate_rule(old)["condition"]
                 old_paths = migrated_cond["all"][1]["target_path"]
                 new_cond = new["condition"]
                 assert set(old_paths) <= set(new_cond["target_path"]), \
-                    f"nsenter_escape 路径应为超集: {old_paths} ⊄ {new_cond['target_path']}"
-                assert "comm" not in new_cond, "nsenter_escape 不应再依赖 comm"
+                    f"nsenter_escape paths should be a superset: {old_paths} not subset of {new_cond['target_path']}"
+                assert "comm" not in new_cond, "nsenter_escape should no longer depend on comm"
                 continue
             if old["name"] == "reverse_shell":
-                # 人工增强: 排除列表扩充, 迁移逻辑本身应一致 (排除是超集)
+                # Manual enhancement: exclusion list expanded; migration logic itself should match (exclusion is a superset)
                 migrated_cond = migrate_rule(old)["condition"]
                 new_cond = new["condition"]
                 old_excl = migrated_cond["not"]["any"][0]["comm"]
                 new_excl = new_cond["not"]["any"][0]["comm"]
                 assert set(old_excl) <= set(new_excl), \
-                    f"reverse_shell 排除列表应超集 (迁移+增强): {old_excl} ⊄ {new_excl}"
+                    f"reverse_shell exclusion list should be a superset (migration+enhancement): {old_excl} not subset of {new_excl}"
                 continue
-            assert migrate_rule(old) == new, f"规则 {old['name']} 迁移输出与 config 不一致"
+            assert migrate_rule(old) == new, f"Rule {old['name']} migration output does not match config"
 
     def test_old_vs_new_semantics_equivalent(self, old_rules, detector):
-        """语义等价性: 旧 check vs 新求值器, 事件池逐条一致"""
+        """Semantic equivalence: legacy check vs new evaluator, consistent across event pool"""
         new_rules = detector.rules
         mismatches = []
         for old in old_rules:
             new = next(r for r in new_rules if r["name"] == old["name"])
             if old["condition"].get("event_type") != new["event_type"]:
-                mismatches.append((old["name"], "event_type 不匹配", old, new))
+                mismatches.append((old["name"], "event_type mismatch", old, new))
                 continue
             for ev in EVENT_POOL:
                 if ev.get("event_type") != old["condition"].get("event_type"):
@@ -268,14 +270,14 @@ class TestMigrationEquivalence:
         assert mismatches == []
 
     def test_runc_init_exclusion_still_works(self, detector):
-        """回归: procfs_mount_escape 对 runc:[2:INIT] 的挂载不告警 (白名单)"""
+        """Regression: procfs_mount_escape does not alert on runc:[2:INIT] mounts (whitelisted)"""
         rule = next(r for r in detector.rules if r["name"] == "procfs_mount_escape")
         base = {"event_type": "mount", "fstype": "proc", "target_path": "/proc"}
         assert detector._eval_node(rule["condition"], {**base, "comm": "runc:[2:INIT]"}) is False
         assert detector._eval_node(rule["condition"], {**base, "comm": "mount"}) is True
 
     def test_glob_exclusion_preserved(self, detector):
-        """回归: /proc/thread-self/fd/* 通配排除语义保留"""
+        """Regression: /proc/thread-self/fd/* wildcard exclusion semantics preserved"""
         rule = next(r for r in detector.rules if r["name"] == "procfs_mount_escape")
         base = {"event_type": "mount", "fstype": "proc", "comm": "mount"}
         assert detector._eval_node(rule["condition"], {**base, "target_path": "/proc/thread-self/fd/3"}) is False
@@ -292,7 +294,7 @@ INVALID_RULE = {
     "name": "bad_rule",
     "event_type": "mount",
     "severity": "LOW",
-    "condition": {"fstype": "proc", "comm": "x"},  # 双键节点
+    "condition": {"fstype": "proc", "comm": "x"},  # dual-key node
 }
 
 
@@ -310,7 +312,7 @@ class TestReloadValidation:
         assert len(d.rules) == 1
         rules_file.write_text(yaml.dump({"rules": [VALID_RULE, INVALID_RULE]}))
         d.reload()
-        assert len(d.rules) == 1, "坏规则不得清空规则集"
+        assert len(d.rules) == 1, "Invalid rules must not clear the ruleset"
 
     def test_reload_applies_valid_changes(self, tmp_path):
         rules_file = tmp_path / "rules.yaml"

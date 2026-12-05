@@ -1,37 +1,37 @@
-# ADR-037: 性能压测方法与度量假象修正
+# ADR-037: Performance Benchmark Methodology and Measurement Artifact Fix
 
-## 状态
-Accepted (v0.4.3) · Amended (v0.4.3, 数据可信化)
+## Status
+Accepted (v0.4.3) · Amended (v0.4.3, data credibility fix)
 
-## 背景
-外部评估点名"CPU 开销 < 2% 但缺乏压测数据"——毕设实验验证章节需要可复现的基准。项目此前无任何性能统计代码。
+## Context
+An external evaluation specifically noted "CPU overhead < 2% lacks benchmark data"—the thesis evaluation chapter requires reproducible benchmarks. The project previously had no performance measurement code.
 
-## 验证过程
-`tools/bench_openat.py` 注入 `os.open('/etc/shadow', O_RDONLY)`，统计丢失率/延迟/CPU。
+## Verification
+`tools/bench_openat.py` injects `os.open('/etc/shadow', O_RDONLY)` and measures loss rate, latency, and CPU.
 
-**压测暴露的坑（两轮）**：
-1. **guard 本体 PID 是 `sudo python3 -u main.py` 的子进程**——用 sudo 包装进程的 PID 读 stat 拿到 0 CPU（包装进程不干活）。必须 `ps aux | grep main.py` 取后者
-2. **初版延迟度量是假象**（关键教训）：初版用"落盘时间 − 注入窗口起点"——但 1000 事件是 2 秒内均匀注入的，每个事件离起点平均 1s。测出的 p50≈1.67s ≈ 注入分布(1s) + 处理排队(0.67s)，**不是真实延迟**。CPU "≈0%" 也是采样噪声（空闲 0.5% → 压测 0.3% 是负增量，4 核抖动比信号大）
+**Pitfalls exposed during benchmarking (two rounds)**:
+1. **The guard main PID is a child of `sudo python3 -u main.py`**—reading `/proc/<pid>/stat` on the `sudo` wrapper PID yields 0 CPU (the wrapper does no work). Must use `ps aux | grep main.py` to pick the child process
+2. **Initial latency measurement was an artifact** (key lesson): The initial version used `"disk flush time − injection window start"`—but 1000 events were injected uniformly over 2 seconds, so each event averaged 1s from the window start. The measured `p50 ≈ 1.67s ≈ injection distribution (1s) + processing queue (0.67s)`, **not true latency**. CPU `"≈0%"` was also sampling noise (idle 0.5% → benchmark 0.3% is a negative delta; 4-core jitter exceeded the signal)
 
-## 备选方案
-- 注入方式：openat('/etc/shadow')（内核态过滤后命中上报，最现实）vs mount 洪泛（干扰 docker0）——选 openat
-- 延迟度量：**逐事件配对**（注入记每事件 wall 时间戳，behaviors.log 按序配对）vs 窗口起点近似——**选配对**（修正假象）
-- 极限测试：阶梯式加压（每档落盘 JSON，崩溃不丢已测数据）vs 一次性高压——**选阶梯**；ringbuf 溢出是丢包不是崩溃（guard 丢事件不丢进程），极限测试安全
+## Alternatives
+- Injection method: `openat('/etc/shadow')` (filtered in kernel and reported on hit, most realistic) vs. mount flood (interferes with `docker0`) — chose `openat`
+- Latency measurement: **per-event pairing** (record wall-clock timestamp per event on injection, pair in order with `behaviors.log`) vs. window-start approximation — **chose pairing** (fixes the artifact)
+- Limit testing: ladder ramp-up (flushes JSON per tier so crashes don't lose prior data) vs. single high-rate burst — **chose ladder**; ringbuf overflow drops events rather than crashing (guard drops events, not the process), so limit testing is safe
 
-## 决策
-采用 bench_openat.py v2（逐事件配对 + 阶梯模式 + ulimit 限注入进程）。结果：
-- **零丢失至 40K ev/s**（ringbuf 1MB 每 poll(100ms) 排空约 2400 条，20K/s 时 100ms 窗口 2000 条 < 上限）
-- **真实丢包阈值 ≈50K ev/s**（0.09%）——远超容器逃逸实际事件率（<100/s）
-- **真实延迟 p50 52-58ms**（poll 100ms 粒度主导，探针本身微秒级）
-- **CPU 增量 <1%（噪声内）**——高速率下仍未超噪声，证明开销确实小
+## Decision
+Adopted `bench_openat.py` v2 (per-event pairing + ladder mode + `ulimit` on injector process). Results:
+- **Zero loss up to 40K ev/s** (1MB ringbuf drains ~2400 events per `poll(100ms)`; at 20K/s, 2000 events per 100ms window < limit)
+- **True drop threshold ≈50K ev/s** (0.09%)—far above actual container escape event rates (<100/s)
+- **True latency p50 52-58ms** (dominated by 100ms poll granularity; probes themselves are microsecond-level)
+- **CPU delta <1% (within noise)**—even at high rates it stays below the noise floor, proving overhead is genuinely small
 
-## 后果
-- ✅ 毕设实验验证有可信数据（docs/performance-report.md 修正版）；K8s 多节点后可对比
-- ✅ 确认检测可靠性（零丢失至 40K）与资源占用（<1%）
-- ✅ **behavior_log IO 优化已落地**（v0.4.4）：buffered writer + 按天轮转——40K ev/s 0 丢失、延迟 p50 52ms，与逐事件 open('a') 持平且消除每事件 syscall（详见 [ADR-038](038-behavior-logger-io.md)）
-- 📝 **度量方法会污染结果**：压测延迟必须逐事件配对，窗口起点近似会引入注入分布偏差；采样噪声大于信号时，结论只能说"<噪声上限"而非精确值
-- 📝 延迟下限由 poll(100ms) 粒度决定，p50≈50-100ms 属预期；ringbuf 溢出是丢包不是崩溃——极限测试不会崩 guard
+## Consequences
+- ✅ Credible benchmark data for the thesis evaluation chapter (`docs/performance-report.md` corrected edition); ready for comparison after multi-node K8s
+- ✅ Confirmed detection reliability (zero loss to 40K) and resource usage (<1%)
+- ✅ **`behavior_log` I/O optimization landed** (v0.4.4): buffered writer + daily rotation—0 loss at 40K ev/s, p50 latency 52ms, matching per-event `open('a')` while eliminating per-event syscalls (see [ADR-038](038-behavior-logger-io.md))
+- 📝 **Measurement methodology can pollute results**: benchmark latency must use per-event pairing, as window-start approximations introduce injection distribution bias; when sampling noise exceeds the signal, conclusions can only state `"< noise ceiling"` rather than exact numbers
+- 📝 Latency lower bound is governed by `poll(100ms)` granularity, so `p50 ≈ 50-100ms` is expected; ringbuf overflow drops packets rather than crashing—limit testing will not crash guard
 
-## 关联
-- [ADR-036](036-systemd-deployment.md)：压测工具暴露的 PID 获取经验
-- [ADR-014](014-graded-automation.md)：实时检测性能与分级响应的关系
+## Related
+- [ADR-036](036-systemd-deployment.md): PID acquisition lesson exposed by the benchmark tool
+- [ADR-014](014-graded-automation.md): Relationship between real-time detection performance and graded response
