@@ -516,16 +516,6 @@ bash tests/integration/test_escape_scenarios.sh
 # See Demo section above for step-by-step instructions
 ```
 
----
-
-## 📖 Documentation
-
-- [CHANGELOG.md](CHANGELOG.md) — version history and release notes
-- [docs/MVP-运行验证报告.md](docs/MVP-运行验证报告.md) — verification report (bilingual)
-- [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute
-
----
-
 ## 🤝 Contributing
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
